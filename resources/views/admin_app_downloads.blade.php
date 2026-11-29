@@ -239,7 +239,8 @@
         <input type="hidden" name="is_force" value="0">
         <input type="hidden" name="is_enabled" value="1">
         <label>下载链接<input name="download_url" type="url" required maxlength="2048" placeholder="https://file.example.com/d?id=example"></label>
-        <label>安装包大小（MB，可选）<input name="file_size_mb" type="number" min="0" step="0.01" placeholder="例如 85.5"></label>
+        <label>安装包大小（字节，可选）<input name="file_size" type="number" min="0" step="1" inputmode="numeric" placeholder="例如 58873453"></label>
+        <p class="muted">请填写精确字节数，不要填 MB。官方 App 会校验下载的字节数必须与这里完全一致，否则提示更新未完成。macOS 终端：<code>stat -f%z 安装包文件</code>；Windows PowerShell：<code>(Get-Item 安装包文件).Length</code>。<span class="file-size-preview"></span></p>
         <label>SHA256（macOS 官方更新必填）<input name="sha256" maxlength="64" pattern="[a-fA-F0-9]{64}" placeholder="64 位十六进制校验值"></label>
         <label>应用类型
           <select name="distribution_scope" required>
@@ -325,7 +326,8 @@
         <label>构建号<input name="build_number" type="number" min="1" step="1" required></label>
         <label>发布说明<textarea name="release_notes" maxlength="20000" placeholder="用于公开下载页展示"></textarea></label>
         <label>下载链接<input name="download_url" type="url" required maxlength="2048"></label>
-        <label>安装包大小（MB，可选）<input name="file_size_mb" type="number" min="0" step="0.01"></label>
+        <label>安装包大小（字节，可选）<input name="file_size" type="number" min="0" step="1" inputmode="numeric"></label>
+        <p class="muted">请填写精确字节数，不要填 MB。官方 App 会校验下载的字节数必须与这里完全一致，否则提示更新未完成。macOS 终端：<code>stat -f%z 安装包文件</code>；Windows PowerShell：<code>(Get-Item 安装包文件).Length</code>。<span class="file-size-preview"></span></p>
         <label>SHA256（macOS 官方更新必填）<input name="sha256" maxlength="64" pattern="[a-fA-F0-9]{64}"></label>
         <p class="muted">修改后会立即更新公开下载信息。</p>
         <div class="row" style="margin-top:14px">
@@ -561,6 +563,31 @@
           : "第三方 App（仅供下载）";
       }
 
+      function updateFileSizePreview(form) {
+        var input = form.querySelector('[name="file_size"]');
+        var preview = form.querySelector(".file-size-preview");
+        if (!input || !preview) {
+          return;
+        }
+        var value = input.value.trim();
+        if (value === "") {
+          preview.textContent = "";
+        } else if (!/^\d+$/.test(value)) {
+          preview.textContent = " 当前值不是整数字节。";
+        } else {
+          preview.textContent = " 当前约 " + (Number(value) / 1024 / 1024).toFixed(2) + " MB。";
+        }
+      }
+
+      [packageForm, versionEditForm].forEach(function (form) {
+        form.querySelector('[name="file_size"]').addEventListener("input", function () {
+          updateFileSizePreview(form);
+        });
+        form.addEventListener("reset", function () {
+          setTimeout(function () { updateFileSizePreview(form); }, 0);
+        });
+      });
+
       function openVersionEditor(version) {
         versionEditForm.reset();
         versionEditForm.querySelector('[name="id"]').value = version.id;
@@ -568,9 +595,12 @@
         versionEditForm.querySelector('[name="build_number"]').value = version.build_number || "";
         versionEditForm.querySelector('[name="release_notes"]').value = version.release_notes || "";
         versionEditForm.querySelector('[name="download_url"]').value = version.download_url || "";
-        versionEditForm.querySelector('[name="file_size_mb"]').value = version.file_size
-          ? Math.round(Number(version.file_size) / 1024 / 1024 * 100) / 100
-          : "";
+        // Keep the stored exact byte count so saving other fields never rounds it.
+        versionEditForm.querySelector('[name="file_size"]').value = version.file_size === null
+          || version.file_size === undefined
+          ? ""
+          : String(version.file_size);
+        updateFileSizePreview(versionEditForm);
         versionEditForm.querySelector('[name="sha256"]').value = version.sha256 || "";
         versionEditIdentity.textContent = (displayAppName(version)
           || (version.app && version.app.app_key)
@@ -636,6 +666,7 @@
               var size = document.createElement("span");
               size.className = "muted";
               size.textContent = " " + (Math.round(Number(version.file_size) / 1024 / 1024 * 10) / 10) + " MB";
+              size.title = version.file_size + " 字节";
               row.children[3].appendChild(document.createElement("br"));
               row.children[3].appendChild(size);
             }
@@ -698,7 +729,7 @@
             build_number: versionEditForm.querySelector('[name="build_number"]').value,
             release_notes: versionEditForm.querySelector('[name="release_notes"]').value,
             download_url: versionEditForm.querySelector('[name="download_url"]').value,
-            file_size_mb: versionEditForm.querySelector('[name="file_size_mb"]').value,
+            file_size: versionEditForm.querySelector('[name="file_size"]').value,
             sha256: versionEditForm.querySelector('[name="sha256"]').value
           };
           await request("/versions/update", {
@@ -805,7 +836,7 @@
             is_force: packageForm.querySelector('[name="is_force"]').value,
             is_enabled: packageForm.querySelector('[name="is_enabled"]').value,
             download_url: packageForm.querySelector('[name="download_url"]').value,
-            file_size_mb: packageForm.querySelector('[name="file_size_mb"]').value,
+            file_size: packageForm.querySelector('[name="file_size"]').value,
             sha256: packageForm.querySelector('[name="sha256"]').value
           };
           await request("/versions/save", {

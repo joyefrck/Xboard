@@ -15,7 +15,8 @@ test('admin link form removes file upload and filename inference', () => {
   assert.doesNotMatch(page, /type="file"/);
   assert.doesNotMatch(page, /autofillPackageFromArtifact|detectPlatform|inferVersion|inferAppName/);
   assert.match(page, /name="download_url" type="url" required/);
-  assert.match(page, /name="file_size_mb" type="number"/);
+  assert.match(page, /name="file_size" type="number" min="0" step="1"/);
+  assert.doesNotMatch(page, /name="file_size_mb"/);
   assert.match(page, /name="sha256"/);
 });
 

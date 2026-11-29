@@ -49,12 +49,14 @@ test('admin creates and edits external link versions without uploaded files', ()
   const updateVersion = controller.slice(updateStart, publishStart);
 
   assert.match(saveVersion, /'download_url'/);
+  assert.match(saveVersion, /'file_size'\s*=>\s*'nullable\|integer\|min:0'/);
   assert.match(saveVersion, /'file_size_mb'/);
   assert.match(saveVersion, /'sha256'/);
   assert.match(saveVersion, /normalizeExternalVersionData/);
   assert.doesNotMatch(saveVersion, /hasFile\('artifact'\)|request->file\('artifact'\)|\$storage->store/);
 
   assert.match(updateVersion, /'download_url'/);
+  assert.match(updateVersion, /'file_size'\s*=>\s*'nullable\|integer\|min:0'/);
   assert.match(updateVersion, /'file_size_mb'/);
   assert.match(updateVersion, /'sha256'/);
   assert.match(updateVersion, /normalizeExternalVersionData/);
@@ -98,7 +100,7 @@ test('admin page exposes links and metadata without upload controls', () => {
   const page = readRepoFile('resources/views/admin_app_downloads.blade.php');
 
   assert.match(page, /<label>下载链接<input[^>]+name="download_url"[^>]+type="url"/);
-  assert.match(page, /name="file_size_mb"/);
+  assert.match(page, /name="file_size"/);
   assert.match(page, /name="sha256"/);
   assert.match(page, /<th>下载链接<\/th>/);
   assert.doesNotMatch(page, /type="file"|uploadRequest|上传中|上传安装包|替换并删除旧文件/);
