@@ -13,6 +13,8 @@ use InvalidArgumentException;
 
 class AppPackageController extends Controller
 {
+    private const BYTES_PER_MB = 1048576;
+
     public function apps(Request $request)
     {
         $apps = DistributionApp::query()
@@ -181,6 +183,7 @@ class AppPackageController extends Controller
             'is_enabled' => 'nullable|boolean',
             'published_at' => 'nullable|integer|min:0',
             'download_url' => 'required|string|url|max:2048',
+            'file_size' => 'nullable|integer|min:0',
             'file_size_mb' => 'nullable|numeric|min:0',
             'sha256' => ['nullable', 'string', 'regex:/^[a-fA-F0-9]{64}$/'],
         ]);
@@ -225,6 +228,7 @@ class AppPackageController extends Controller
             'build_number' => 'required|integer|min:1',
             'release_notes' => 'nullable|string|max:20000',
             'download_url' => 'required|string|url|max:2048',
+            'file_size' => 'nullable|integer|min:0',
             'file_size_mb' => 'nullable|numeric|min:0',
             'sha256' => ['nullable', 'string', 'regex:/^[a-fA-F0-9]{64}$/'],
             'app_id' => 'prohibited',
@@ -241,7 +245,12 @@ class AppPackageController extends Controller
 
         try {
             $this->assertOfficialVersionMetadata($data, $version->app);
-            $attributes = $this->normalizeExternalVersionData($data, $version->app, $version->platform);
+            $attributes = $this->normalizeExternalVersionData(
+                $data,
+                $version->app,
+                $version->platform,
+                $version->file_size
+            );
             unset($attributes['id']);
             $version->update($attributes);
         } catch (InvalidArgumentException $e) {
@@ -321,7 +330,8 @@ class AppPackageController extends Controller
     private function normalizeExternalVersionData(
         array $data,
         DistributionApp $app,
-        string $platform
+        string $platform,
+        ?int $existingFileSize = null
     ): array {
         $downloadUrl = trim((string) $data['download_url']);
         $sha256 = strtolower(trim((string) ($data['sha256'] ?? '')));
@@ -329,15 +339,68 @@ class AppPackageController extends Controller
 
         $this->assertExternalVersionMetadata($downloadUrl, $sha256, $app, $platform);
 
-        $fileSizeMb = $data['file_size_mb'] ?? null;
+        [$fileSizeProvided, $fileSize] = $this->resolveFileSize($data, $existingFileSize);
         $data['download_url'] = $downloadUrl;
-        $data['file_size'] = $fileSizeMb === null || $fileSizeMb === ''
-            ? null
-            : (int) round((float) $fileSizeMb * 1024 * 1024);
         $data['sha256'] = $sha256;
-        unset($data['file_size_mb']);
+        unset($data['file_size'], $data['file_size_mb']);
+        if ($fileSizeProvided) {
+            $data['file_size'] = $fileSize;
+        }
 
         return $data;
+    }
+
+    /**
+     * Resolve the package size in exact bytes.
+     *
+     * The in-app updater rejects a download whose byte count differs from
+     * file_size, so the exact `file_size` input always wins. `file_size_mb`
+     * is kept for older callers; when it matches the stored size at the
+     * precision it was typed with, the stored exact bytes are kept instead of
+     * being replaced by a rounded approximation.
+     *
+     * @return array{0: bool, 1: int|null} [whether the request sets the size, bytes]
+     */
+    private function resolveFileSize(array $data, ?int $existingFileSize): array
+    {
+        $bytes = $data['file_size'] ?? null;
+        if (!$this->isBlankInput($bytes)) {
+            return [true, (int) $bytes];
+        }
+
+        $megabytes = $data['file_size_mb'] ?? null;
+        if (!$this->isBlankInput($megabytes)) {
+            $megabytes = trim((string) $megabytes);
+            if ($existingFileSize !== null
+                && $this->megabytesMatchBytes($megabytes, $existingFileSize)) {
+                return [true, $existingFileSize];
+            }
+
+            return [true, (int) round((float) $megabytes * self::BYTES_PER_MB)];
+        }
+
+        if (array_key_exists('file_size', $data) || array_key_exists('file_size_mb', $data)) {
+            return [true, null];
+        }
+
+        return [false, null];
+    }
+
+    private function megabytesMatchBytes(string $megabytes, int $bytes): bool
+    {
+        if (!preg_match('/^\d+(?:\.(\d+))?$/', $megabytes, $matches)) {
+            return false;
+        }
+
+        $decimals = strlen($matches[1] ?? '');
+
+        return abs(round($bytes / self::BYTES_PER_MB, $decimals) - round((float) $megabytes, $decimals))
+            < 1e-9;
+    }
+
+    private function isBlankInput(mixed $value): bool
+    {
+        return $value === null || (is_string($value) && trim($value) === '');
     }
 
     private function assertExternalVersionMetadata(

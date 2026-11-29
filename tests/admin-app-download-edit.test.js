@@ -32,6 +32,7 @@ test('version update only persists version-level editable fields', () => {
   assert.match(updateVersion, /'build_number'\s*=>\s*'required\|integer\|min:1'/);
   assert.match(updateVersion, /'release_notes'\s*=>\s*'nullable\|string\|max:20000'/);
   assert.match(updateVersion, /'download_url'\s*=>\s*'required\|string\|url\|max:2048'/);
+  assert.match(updateVersion, /'file_size'\s*=>\s*'nullable\|integer\|min:0'/);
   assert.match(updateVersion, /'file_size_mb'\s*=>\s*'nullable\|numeric\|min:0'/);
   assert.match(updateVersion, /'sha256'\s*=>\s*\['nullable',\s*'string'/);
 
@@ -49,7 +50,10 @@ test('version update only persists version-level editable fields', () => {
   });
   assert.doesNotMatch(updateVersion, /'build_number'\s*=>\s*'prohibited'/);
 
-  assert.match(updateVersion, /normalizeExternalVersionData\(\$data,\s*\$version->app,\s*\$version->platform\)/);
+  assert.match(
+    updateVersion,
+    /normalizeExternalVersionData\(\s*\$data,\s*\$version->app,\s*\$version->platform,\s*\$version->file_size\s*\)/
+  );
   assert.match(updateVersion, /\$version->update\(\$attributes\)/);
   assert.doesNotMatch(updateVersion, /\$request->file\('artifact'\)/);
 });
@@ -84,7 +88,7 @@ test('admin version rows open a modal editor before publish and delete actions',
   assert.match(page, /构建号<input name="build_number" type="number" min="1"/);
   assert.match(page, /name="release_notes"/);
   assert.match(page, /name="download_url"/);
-  assert.match(page, /name="file_size_mb"/);
+  assert.match(page, /name="file_size"/);
   assert.match(page, /name="sha256"/);
   assert.match(page, /id="version-edit-app-type"/);
   assert.match(page, /应用类型/);
@@ -118,6 +122,20 @@ test('admin version rows open a modal editor before publish and delete actions',
   assert.ok(deleteAction !== -1, 'delete action should exist');
   assert.ok(editAction < disableAction, 'edit action should precede publish state actions');
   assert.ok(disableAction < deleteAction, 'publish state actions should precede delete');
+});
+
+test('admin version editor round-trips the exact byte size', () => {
+  const page = readRepoFile('resources/views/admin_app_downloads.blade.php');
+  const editorStart = page.indexOf('function openVersionEditor(version)');
+  const editorEnd = page.indexOf('function closeVersionEditor()');
+  const editor = page.slice(editorStart, editorEnd);
+
+  assert.match(editor, /\[name="file_size"\]'\)\.value = [\s\S]*String\(version\.file_size\)/);
+  assert.doesNotMatch(editor, /Math\.round\(Number\(version\.file_size\)/);
+  assert.match(page, /file_size:\s*versionEditForm\.querySelector\('\[name="file_size"\]'\)\.value/);
+  assert.match(page, /file_size:\s*packageForm\.querySelector\('\[name="file_size"\]'\)\.value/);
+  assert.doesNotMatch(page, /file_size_mb/);
+  assert.match(page, /请填写精确字节数，不要填 MB/);
 });
 
 test('public download cards prefer edited release notes over shared app descriptions', () => {
