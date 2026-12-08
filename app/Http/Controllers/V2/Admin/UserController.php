@@ -68,14 +68,7 @@ class UserController extends Controller
             throw new ApiException('无效的套餐类型');
         }
         if ($planType !== 'all') {
-            $builder->whereHas('plan', function (Builder $query) use ($planType) {
-                $query->where(function (Builder $types) use ($planType) {
-                    $types->where('plan_type', $planType);
-                    if ($planType === Plan::TYPE_STANDARD) {
-                        $types->orWhereNull('plan_type');
-                    }
-                });
-            });
+            $this->applyPlanTypeFilter($builder, $planType);
         }
 
         if (!$request->has('filter')) {
@@ -90,6 +83,59 @@ class UserController extends Controller
                 $this->buildFilterQuery($query, $field, $value);
             });
         });
+    }
+
+    /**
+     * 按套餐类型 Tab 筛选用户：
+     * 当周期套餐已过期或无效、且非待开通私人定制，同时存在有效不限时流量包时，
+     * 当前生效产品为不限时流量包，归入普通套餐 Tab，避免继续滞留在用户专属 Tab。
+     */
+    private function applyPlanTypeFilter(Builder $builder, string $planType): void
+    {
+        $timestamp = $this->trafficSummaryTimestamp ?? time();
+
+        if ($planType === Plan::TYPE_STANDARD) {
+            $builder->where(function (Builder $query) use ($timestamp) {
+                $query->whereHas('plan', function (Builder $planQuery) {
+                    $planQuery->where(function (Builder $types) {
+                        $types->where('plan_type', Plan::TYPE_STANDARD)
+                            ->orWhereNull('plan_type');
+                    });
+                })->orWhere(function (Builder $fallback) use ($timestamp) {
+                    $this->applyTrafficPackageFallbackCondition($fallback, $timestamp);
+                });
+            });
+            return;
+        }
+
+        $builder->whereHas('plan', function (Builder $query) use ($planType) {
+            $query->where('plan_type', $planType);
+        })->whereNot(function (Builder $fallback) use ($timestamp) {
+            $this->applyTrafficPackageFallbackCondition($fallback, $timestamp);
+        });
+    }
+
+    /**
+     * 匹配当前由有效不限时流量包接管的用户（非待开通私人定制，且无未过期的有效周期套餐）。
+     */
+    private function applyTrafficPackageFallbackCondition(Builder $query, int $timestamp): void
+    {
+        $query->whereNull('v2_user.custom_pending_order_id')
+            ->where(function (Builder $inactivePlan) use ($timestamp) {
+                $inactivePlan->whereNull('v2_user.plan_id')
+                    ->orWhereRaw('COALESCE(v2_user.transfer_enable, 0) <= 0')
+                    ->orWhere(function (Builder $expired) use ($timestamp) {
+                        $expired->whereNotNull('v2_user.expired_at')
+                            ->where('v2_user.expired_at', '<=', $timestamp);
+                    });
+            })
+            ->whereExists(function ($packages) {
+                $packages->selectRaw('1')
+                    ->from('v2_user_traffic_packages')
+                    ->whereColumn('v2_user_traffic_packages.user_id', 'v2_user.id')
+                    ->where('v2_user_traffic_packages.status', UserTrafficPackage::STATUS_ACTIVE)
+                    ->where('v2_user_traffic_packages.remaining_bytes', '>', 0);
+            });
     }
 
     /**
@@ -216,6 +262,7 @@ class UserController extends Controller
      */
     public function fetch(Request $request)
     {
+        $this->trafficSummaryTimestamp = time();
         $current = $request->input('current', 1);
         $pageSize = $request->input('pageSize', 10);
 
