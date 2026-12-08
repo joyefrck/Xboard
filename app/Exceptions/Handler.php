@@ -36,8 +36,6 @@ class Handler extends ExceptionHandler
         'email_code',
         'auth_data',
         'token',
-        'csv',
-        'api_key',
     ];
 
     /**
