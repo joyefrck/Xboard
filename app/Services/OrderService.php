@@ -297,7 +297,7 @@ class OrderService
         } else if ($order->period === Plan::PERIOD_RESET_TRAFFIC) {
             $order->type = Order::TYPE_RESET_TRAFFIC;
         } else if ($user->plan_id !== NULL && (int) $order->plan_id !== (int) $user->plan_id
-            && ($user->custom_pending_order_id || $user->expired_at > time() || $user->expired_at === NULL)) {
+            && ($user->custom_pending_order_id || $user->expired_at > Carbon::now()->timestamp || $user->expired_at === NULL)) {
             if (!(int) admin_setting('plan_change_enable', 1))
                 throw new ApiException('目前不允许更改订阅，请联系客服或提交工单操作');
             $order->type = Order::TYPE_UPGRADE;
@@ -315,7 +315,7 @@ class OrderService
             $order->type = Order::TYPE_RENEWAL;
             $this->applyRenewalSurplusCredit($user, $order);
             $this->applyCappedSurplusCredit($order);
-        } else if (($user->expired_at === null || $user->expired_at > time()) && $order->plan_id == $user->plan_id) { // 用户订阅未过期或按流量订阅 且购买订阅与当前订阅相同 === 续费
+        } else if (($user->expired_at === null || $user->expired_at > Carbon::now()->timestamp) && $order->plan_id == $user->plan_id) { // 用户订阅未过期或按流量订阅 且购买订阅与当前订阅相同 === 续费
             $order->type = Order::TYPE_RENEWAL;
         } else { // 新购
             $order->type = Order::TYPE_NEW_PURCHASE;
@@ -486,7 +486,7 @@ class OrderService
         return $user->plan_id !== null
             && (int) $order->plan_id === (int) $user->plan_id
             && $user->expired_at !== null
-            && (int) $user->expired_at > time()
+            && (int) $user->expired_at > Carbon::now()->timestamp
             && isset(self::STR_TO_TIME[PlanService::getPeriodKey((string) $order->period)]);
     }
 
