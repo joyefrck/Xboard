@@ -135,13 +135,31 @@
   var USDT_KNOWLEDGE_TITLE = '新人如何购买 USDT';
   var USDT_KNOWLEDGE_ID = '10';
 
+  function extractPaymentMethodName(label) {
+    var text = '';
+    Array.prototype.forEach.call(label.childNodes || [], function (node) {
+      if (node.nodeType === 3) {
+        text += node.nodeValue || '';
+      } else if (
+        node.nodeType === 1 &&
+        !node.classList.contains('er-usdt-knowledge-link') &&
+        !node.classList.contains('er-payment-discount-badge') &&
+        !node.classList.contains('er-payment-fee-badge') &&
+        !node.hasAttribute('data-er-payment-badge')
+      ) {
+        text += node.textContent || '';
+      }
+    });
+    return text.trim();
+  }
+
   function addUsdtKnowledgeLinks(targetWindow) {
     var doc = targetWindow && targetWindow.document;
     var page = resolvePageKey(targetWindow.location && targetWindow.location.hash);
     if (page !== 'order-detail' || !doc || !doc.querySelectorAll) return;
     var labels = doc.querySelectorAll('section.cus-scroll-y div.whitespace-nowrap');
     Array.prototype.forEach.call(labels, function (label) {
-      if (label.querySelector('.er-usdt-knowledge-link') || !/^USDT(?:支付)?$/i.test(label.textContent.trim())) return;
+      if (label.querySelector('.er-usdt-knowledge-link') || !/^USDT(?:支付)?$/i.test(extractPaymentMethodName(label))) return;
       var link = doc.createElement('a');
       link.className = 'er-usdt-knowledge-link';
       link.textContent = USDT_KNOWLEDGE_TITLE;

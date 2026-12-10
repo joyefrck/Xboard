@@ -38,6 +38,11 @@ test('payment-fee 计算与保底规则与后端和用户端钱包一致', async
   assert.equal(wallet.discountBadge({ handling_fee_percent: -5, handling_fee_fixed: 0 }), '优惠 5%');
   assert.equal(wallet.discountBadge({ handling_fee_percent: 0, handling_fee_fixed: -500 }), '立减 ¥5');
   assert.equal(wallet.discountBadge({ handling_fee_percent: 4, handling_fee_fixed: 0 }), '');
+  assert.deepEqual(wallet.feeBadge({ handling_fee_percent: 4, handling_fee_fixed: 0 }), { text: '手续费 4%', tone: 'fee' });
+  assert.deepEqual(wallet.feeBadge({ handling_fee_percent: 5, handling_fee_fixed: 0 }), { text: '手续费 5%', tone: 'fee' });
+  assert.deepEqual(wallet.feeBadge({ handling_fee_percent: 0, handling_fee_fixed: 200 }), { text: '手续费 +¥2', tone: 'fee' });
+  assert.deepEqual(wallet.feeBadge({ handling_fee_percent: -5, handling_fee_fixed: 0 }), { text: '优惠 5%', tone: 'discount' });
+  assert.equal(wallet.feeBadge({ handling_fee_percent: 0, handling_fee_fixed: 0 }), null);
 
   const discountPreview = describeSampleOrder(-5, 0, 10000, 'zh-CN');
   assert.equal(discountPreview.tone, 'discount');

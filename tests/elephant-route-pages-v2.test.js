@@ -23,7 +23,7 @@ test('Aurora user-page assets are mirrored and cache-busted in both theme views'
 
   for (const view of [themeView, publicView]) {
     assert.match(view, /elephant-route-pages-v2\.css\?v=\{\{\$version\}\}-er20261114usdtGuide1/);
-    assert.match(view, /elephant-route-pages-v2\.js\?v=\{\{\$version\}\}-er20261114usdtGuide1/);
+    assert.match(view, /elephant-route-pages-v2\.js\?v=\{\{\$version\}\}-er20261210paymentBadge2/);
   }
 
   const publicIgnore = readRepoFile('public/theme/.gitignore');

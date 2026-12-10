@@ -22,14 +22,29 @@
     var num = Number(value);
     return Number.isFinite(num) ? Number(num.toFixed(2)).toString() : '0';
   }
-  function discountBadge(method) {
-    if (!method) return '';
+  function feeBadge(method) {
+    if (!method) return null;
     var percent = Number(method.handling_fee_percent || 0);
     var fixed = Number(method.handling_fee_fixed || 0);
     var parts = [];
-    if (percent < 0) parts.push('优惠 ' + formatCompact(Math.abs(percent)) + '%');
-    if (fixed < 0) parts.push('立减 ¥' + formatCompact(Math.abs(fixed) / 100));
-    return parts.join(' · ');
+    if (Number.isFinite(percent) && percent !== 0) {
+      var absPercent = formatCompact(Math.abs(percent));
+      parts.push(percent < 0 ? ('优惠 ' + absPercent + '%') : ('手续费 ' + absPercent + '%'));
+    }
+    if (Number.isFinite(fixed) && fixed !== 0) {
+      var absYuan = formatCompact(Math.abs(fixed) / 100);
+      parts.push(fixed < 0 ? ('立减 ¥' + absYuan) : ('手续费 +¥' + absYuan));
+    }
+    if (!parts.length) return null;
+    var sample = fee(10000, method);
+    return {
+      text: parts.join(' · '),
+      tone: sample < 0 ? 'discount' : 'fee'
+    };
+  }
+  function discountBadge(method) {
+    var badge = feeBadge(method);
+    return badge && badge.tone === 'discount' ? badge.text : '';
   }
   function money(amount) { return (Number(amount || 0) / 100).toFixed(2); }
   function isRecharge(order) { return Number(order && order.type) === 6 && order.period === 'recharge'; }
@@ -132,12 +147,14 @@
                 loading.value ? h('p', { role: 'status', class: 'er-wallet-hint' }, '正在加载支付通道…') : null,
                 !loading.value && !methods.value.length && !error.value ? h('p', { class: 'er-wallet-hint' }, '暂无可用支付通道') : null,
                 h('div', { class: 'er-wallet-methods', role: 'group', 'aria-label': '支付通道' }, methods.value.map(function (method) {
-                  var badge = discountBadge(method);
+                  var badge = feeBadge(method);
+                  var isDiscount = badge && badge.tone === 'discount';
                   return button(h('span', { class: 'er-wallet-method-content' }, [
                     h('span', { class: 'er-wallet-method-name' }, [
                       method.name,
                       badge ? h('span', {
-                        class: 'er-wallet-method-discount',
+                        class: isDiscount ? 'er-wallet-method-discount' : 'er-wallet-method-fee',
+                        'data-er-payment-badge': badge.tone,
                         style: {
                           display: 'inline-block',
                           marginLeft: '6px',
@@ -145,12 +162,12 @@
                           borderRadius: '999px',
                           fontSize: '11px',
                           fontWeight: 600,
-                          color: '#15803d',
-                          backgroundColor: 'rgba(22,163,74,0.12)',
-                          border: '1px solid rgba(22,163,74,0.28)',
+                          color: isDiscount ? '#15803d' : '#b45309',
+                          backgroundColor: isDiscount ? 'rgba(22,163,74,0.12)' : 'rgba(217,119,6,0.12)',
+                          border: isDiscount ? '1px solid rgba(22,163,74,0.28)' : '1px solid rgba(217,119,6,0.28)',
                           verticalAlign: 'middle'
                         }
-                      }, badge) : null
+                      }, badge.text) : null
                     ]),
                     method.icon ? h('img', { src: method.icon, alt: '', onError: function (event) { event.target.hidden = true; } }) : null,
                     h('span', { class: 'er-wallet-method-check', 'aria-hidden': 'true' }, selected.value === method ? '✓' : '')
@@ -189,6 +206,6 @@
     });
     return { Recharge: Recharge, Balance: Balance };
   }
-  return { amounts: amounts, fee: fee, discountBadge: discountBadge, money: money, isRecharge: isRecharge, createComponents: createComponents,
+  return { amounts: amounts, fee: fee, feeBadge: feeBadge, discountBadge: discountBadge, money: money, isRecharge: isRecharge, createComponents: createComponents,
     takeCheckout: function (trade) { var result = checkouts.get(trade); checkouts.delete(trade); return result; } };
 });
