@@ -14,15 +14,15 @@
       secure_path: "{{ $secure_path }}",
     };
   </script>
-  <link rel="modulepreload" crossorigin href="/assets/admin/assets/vendor.js?v=admin-2d33ce370a975d9c3405" />
-  <link rel="stylesheet" crossorigin href="/assets/admin/assets/index.css?v=admin-2d33ce370a975d9c3405" />
-  <link rel="stylesheet" crossorigin href="/assets/admin/assets/user-blacklist.css?v=admin-2d33ce370a975d9c3405" />
-  <link rel="stylesheet" crossorigin href="/assets/admin/assets/node-automation.css?v=admin-2d33ce370a975d9c3405" />
-  <link rel="stylesheet" crossorigin href="/assets/admin/assets/vendor.css?v=admin-2d33ce370a975d9c3405">
-  <script defer src="/assets/admin/locales/en-US.js?v=admin-2d33ce370a975d9c3405"></script>
-  <script defer src="/assets/admin/locales/zh-CN.js?v=admin-2d33ce370a975d9c3405"></script>
-  <script defer src="/assets/admin/locales/ko-KR.js?v=admin-2d33ce370a975d9c3405"></script>
-  <script type="module" crossorigin src="/assets/admin/assets/index.js?v=admin-2d33ce370a975d9c3405"></script>
+  <link rel="modulepreload" crossorigin href="/assets/admin/assets/vendor.js?v=admin-ff7dbbd2e82ee07b7fb6" />
+  <link rel="stylesheet" crossorigin href="/assets/admin/assets/index.css?v=admin-ff7dbbd2e82ee07b7fb6" />
+  <link rel="stylesheet" crossorigin href="/assets/admin/assets/user-blacklist.css?v=admin-ff7dbbd2e82ee07b7fb6" />
+  <link rel="stylesheet" crossorigin href="/assets/admin/assets/node-automation.css?v=admin-ff7dbbd2e82ee07b7fb6" />
+  <link rel="stylesheet" crossorigin href="/assets/admin/assets/vendor.css?v=admin-ff7dbbd2e82ee07b7fb6">
+  <script defer src="/assets/admin/locales/en-US.js?v=admin-ff7dbbd2e82ee07b7fb6"></script>
+  <script defer src="/assets/admin/locales/zh-CN.js?v=admin-ff7dbbd2e82ee07b7fb6"></script>
+  <script defer src="/assets/admin/locales/ko-KR.js?v=admin-ff7dbbd2e82ee07b7fb6"></script>
+  <script type="module" crossorigin src="/assets/admin/assets/index.js?v=admin-ff7dbbd2e82ee07b7fb6"></script>
   <style>
     .xboard-app-downloads-entry {
       position: fixed;

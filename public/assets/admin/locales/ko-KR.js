@@ -1334,6 +1334,17 @@ window.XBOARD_TRANSLATIONS['ko-KR'] = {
       },
       "error": {
         "saveFailed": "쿠폰 저장 실패"
+      },
+      "timeRange": {
+        "quickSet": "빠른 설정",
+        "presets": {
+          "1week": "1주",
+          "2weeks": "2주",
+          "1month": "1개월",
+          "3months": "3개월",
+          "6months": "6개월",
+          "1year": "1년"
+        }
       }
     },
     "period": {
