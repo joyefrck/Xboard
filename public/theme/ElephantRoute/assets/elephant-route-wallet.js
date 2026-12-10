@@ -9,7 +9,27 @@
 
   function fee(amount, method) {
     if (!method) return 0;
-    return Math.round(amount * Number(method.handling_fee_percent || 0) / 100 + Number(method.handling_fee_fixed || 0));
+    var base = Math.trunc(Number(amount || 0));
+    if (base <= 0) return 0;
+    var percent = Number(method.handling_fee_percent || 0);
+    var fixed = Number(method.handling_fee_fixed || 0);
+    if (!percent && !fixed) return 0;
+    var raw = Math.round(base * percent / 100 + fixed);
+    var payable = Math.max(1, base + raw);
+    return payable - base;
+  }
+  function formatCompact(value) {
+    var num = Number(value);
+    return Number.isFinite(num) ? Number(num.toFixed(2)).toString() : '0';
+  }
+  function discountBadge(method) {
+    if (!method) return '';
+    var percent = Number(method.handling_fee_percent || 0);
+    var fixed = Number(method.handling_fee_fixed || 0);
+    var parts = [];
+    if (percent < 0) parts.push('优惠 ' + formatCompact(Math.abs(percent)) + '%');
+    if (fixed < 0) parts.push('立减 ¥' + formatCompact(Math.abs(fixed) / 100));
+    return parts.join(' · ');
   }
   function money(amount) { return (Number(amount || 0) / 100).toFixed(2); }
   function isRecharge(order) { return Number(order && order.type) === 6 && order.period === 'recharge'; }
@@ -112,8 +132,26 @@
                 loading.value ? h('p', { role: 'status', class: 'er-wallet-hint' }, '正在加载支付通道…') : null,
                 !loading.value && !methods.value.length && !error.value ? h('p', { class: 'er-wallet-hint' }, '暂无可用支付通道') : null,
                 h('div', { class: 'er-wallet-methods', role: 'group', 'aria-label': '支付通道' }, methods.value.map(function (method) {
+                  var badge = discountBadge(method);
                   return button(h('span', { class: 'er-wallet-method-content' }, [
-                    h('span', { class: 'er-wallet-method-name' }, method.name),
+                    h('span', { class: 'er-wallet-method-name' }, [
+                      method.name,
+                      badge ? h('span', {
+                        class: 'er-wallet-method-discount',
+                        style: {
+                          display: 'inline-block',
+                          marginLeft: '6px',
+                          padding: '1px 6px',
+                          borderRadius: '999px',
+                          fontSize: '11px',
+                          fontWeight: 600,
+                          color: '#15803d',
+                          backgroundColor: 'rgba(22,163,74,0.12)',
+                          border: '1px solid rgba(22,163,74,0.28)',
+                          verticalAlign: 'middle'
+                        }
+                      }, badge) : null
+                    ]),
                     method.icon ? h('img', { src: method.icon, alt: '', onError: function (event) { event.target.hidden = true; } }) : null,
                     h('span', { class: 'er-wallet-method-check', 'aria-hidden': 'true' }, selected.value === method ? '✓' : '')
                   ]), {
@@ -129,10 +167,18 @@
               ]) : null,
               h('footer', { class: 'er-wallet-summary' }, [
                 h('div', { class: 'er-wallet-summary-grid' }, [
-                  row('充值金额', '¥ ' + money(amount.value)), row('支付手续费', '¥ ' + money(handling)),
+                  row('充值金额', '¥ ' + money(amount.value)),
+                  handling < 0
+                    ? h('div', { class: 'er-wallet-summary-row er-wallet-discount' }, [
+                      h('span', null, '支付优惠'),
+                      h('strong', { style: { color: '#15803d' } }, '- ¥ ' + money(Math.abs(handling)))
+                    ])
+                    : row('支付手续费', '¥ ' + money(handling)),
                   row('实付金额', '¥ ' + money(amount.value + handling), 'er-wallet-total')
                 ]),
-                h('p', { class: 'er-wallet-hint' }, '到账 ¥ ' + money(amount.value) + '，手续费按所选支付通道配置收取'),
+                h('p', { class: 'er-wallet-hint' }, handling < 0
+                  ? ('到账 ¥ ' + money(amount.value) + '，已享当前支付通道优惠 ¥ ' + money(Math.abs(handling)))
+                  : ('到账 ¥ ' + money(amount.value) + '，手续费按所选支付通道配置收取')),
                 button(trade.value ? '继续支付' : '支付', { class: 'er-wallet-pay', type: 'primary', loading: busy.value,
                   disabled: busy.value || loading.value || !selected.value, onClick: submit })
               ])
@@ -143,6 +189,6 @@
     });
     return { Recharge: Recharge, Balance: Balance };
   }
-  return { amounts: amounts, fee: fee, money: money, isRecharge: isRecharge, createComponents: createComponents,
+  return { amounts: amounts, fee: fee, discountBadge: discountBadge, money: money, isRecharge: isRecharge, createComponents: createComponents,
     takeCheckout: function (trade) { var result = checkouts.get(trade); checkouts.delete(trade); return result; } };
 });

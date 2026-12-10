@@ -56,11 +56,11 @@ window.XBOARD_TRANSLATIONS['ko-KR'] = {
           "description": "게이트웨이 알림용 도메인"
         },
         "handling_fee_percent": {
-          "label": "수수료 비율 (%)",
-          "placeholder": "0-100"
+          "label": "비율 (%)",
+          "placeholder": "-100 ~ 100"
         },
         "handling_fee_fixed": {
-          "label": "고정 수수료",
+          "label": "고정 금액 (센트)",
           "placeholder": "0"
         },
         "payment": {

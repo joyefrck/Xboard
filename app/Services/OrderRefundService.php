@@ -181,7 +181,7 @@ class OrderRefundService
         if ($package) {
             if ($packages->count() !== 1 || $package->status !== UserTrafficPackage::STATUS_ACTIVE
                 || $package->total_bytes <= 0 || $package->remaining_bytes <= 0 || $package->remaining_bytes > $package->total_bytes) throw new ApiException('该流量包没有可退款的剩余流量或台账异常');
-            $base = (int) $order->total_amount + (int) $order->balance_amount;
+            $base = OrderService::effectivePaidAmount($order) + (int) $order->balance_amount;
             $amount = BigInteger::of($base)->multipliedBy($package->remaining_bytes)->quotient($package->total_bytes)->toInt();
             $orders = collect([$order]);
             $kind = 'traffic_package';
@@ -202,10 +202,10 @@ class OrderRefundService
             // Legacy non-expiring subscriptions must not absorb independently held packages.
             if (UserTrafficPackage::where('user_id', $user->id)->whereIn('order_id', $value['order_ids'])->lockForUpdate()->first(['id'])) throw new ApiException('旧版套餐与独立流量包存在混合关联，请先人工核对');
             $amount = $value['amount'];
-            $base = $orders->sum(fn ($item) => (int) $item->total_amount + (int) $item->balance_amount + (int) $item->surplus_amount - (int) $item->refund_amount);
+            $base = $orders->sum(fn ($item) => OrderService::effectivePaidAmount($item) + (int) $item->balance_amount + (int) $item->surplus_amount - (int) $item->refund_amount);
             if ($user->expired_at === null) {
                 $last = $orders->filter(fn ($item) => PlanService::getPeriodKey($item->period) === Plan::PERIOD_ONETIME)->last();
-                $base = $last ? (int) $last->total_amount + (int) $last->balance_amount : 0;
+                $base = $last ? OrderService::effectivePaidAmount($last) + (int) $last->balance_amount : 0;
             }
             $kind = 'subscription'; $label = $plan->name;
             $rule = $user->expired_at === null ? '沿用换套餐的剩余流量折抵' : ((int) admin_setting('change_order_event_id', 0) === 1 ? '沿用换套餐折抵：剩余时间与流量比例取较小值' : '沿用换套餐折抵：按剩余时间比例');
@@ -226,7 +226,7 @@ class OrderRefundService
         $amount -= $commissionDeduction;
         if ($amount <= 0) throw new ApiException('扣除已结算佣金后没有可退款金额，请人工核对');
         if ($amount + (int) $user->balance > 2147483647) throw new ApiException('退款后余额超出允许范围');
-        $state['orders'] = $orders->map(fn ($item) => $item->only(['id', 'plan_id', 'period', 'type', 'status', 'total_amount', 'balance_amount', 'surplus_amount', 'refund_amount', 'no_proration', 'commission_status', 'actual_commission_balance', 'created_at']))->values()->all();
+        $state['orders'] = $orders->map(fn ($item) => $item->only(['id', 'plan_id', 'period', 'type', 'status', 'total_amount', 'balance_amount', 'handling_amount', 'surplus_amount', 'refund_amount', 'no_proration', 'commission_status', 'actual_commission_balance', 'created_at']))->values()->all();
         return [
             'kind' => $kind, 'label' => $label, 'rule' => $rule, 'amount' => $amount, 'base_amount' => (int) $base,
             'gross_amount' => $grossAmount, 'commission_deduction' => $commissionDeduction,

@@ -132,9 +132,11 @@ export function createRefundUI({ React: R, api, toast, ui }) {
             preview ? h('div', { className: 'rounded-lg border p-4 space-y-2' },
               line('订单号', preview.trade_no), line('退款用户', preview.email + ' · #' + preview.user_id),
               line('退款范围', preview.label),
-              line('当前订单本金', money(Number(preview.total_amount) + Number(preview.balance_amount))),
+              line('当前订单本金', money(Math.max(0, Number(preview.total_amount) + Math.min(0, Number(preview.handling_amount || 0))) + Number(preview.balance_amount))),
               line('折算基数', money(preview.base_amount)),
-              line('本订单手续费（不退）', money(preview.handling_amount)),
+              Number(preview.handling_amount || 0) < 0
+                ? line('本订单支付优惠（已扣减）', '-' + money(Math.abs(Number(preview.handling_amount))))
+                : line('本订单手续费（不退）', money(preview.handling_amount)),
               h('p', { className: 'text-sm text-muted-foreground' }, preview.rule),
               preview.related_orders?.length > 1 ? h('details', { className: 'text-sm' },
                 h('summary', { className: 'cursor-pointer' }, '涉及 ' + preview.related_orders.length + ' 笔订单（一起关闭）'),

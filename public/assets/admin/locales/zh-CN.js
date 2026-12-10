@@ -56,11 +56,11 @@ window.XBOARD_TRANSLATIONS['zh-CN'] = {
           "description": "网关通知将发送到该域名"
         },
         "handling_fee_percent": {
-          "label": "百分比手续费(%)",
-          "placeholder": "0-100"
+          "label": "百分比 (%)",
+          "placeholder": "-100 ~ 100"
         },
         "handling_fee_fixed": {
-          "label": "固定手续费",
+          "label": "固定金额 (分)",
           "placeholder": "0"
         },
         "payment": {

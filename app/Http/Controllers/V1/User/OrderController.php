@@ -164,16 +164,18 @@ class OrderController extends Controller
             return $this->fail([400, __('Payment method is not available')]);
         }
         $paymentService = new PaymentService($payment->payment, $payment->id);
-        $order->handling_amount = NULL;
-        if ($payment->handling_fee_fixed || $payment->handling_fee_percent) {
-            $order->handling_amount = (int) round(($order->total_amount * ($payment->handling_fee_percent / 100)) + $payment->handling_fee_fixed);
-        }
+        $adjustment = OrderService::calculatePaymentAdjustment(
+            (int) $order->total_amount,
+            $payment->handling_fee_percent,
+            $payment->handling_fee_fixed
+        );
+        $order->handling_amount = $adjustment['handling_amount'];
         $order->payment_id = $method;
         if (!$order->save())
             return $this->fail([400, __('Request failed, please try again later')]);
         $result = $paymentService->pay([
             'trade_no' => $tradeNo,
-            'total_amount' => isset($order->handling_amount) ? ($order->total_amount + $order->handling_amount) : $order->total_amount,
+            'total_amount' => $adjustment['payable_amount'],
             'user_id' => $order->user_id,
             'stripe_token' => $request->input('token')
         ]);

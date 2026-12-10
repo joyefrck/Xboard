@@ -371,6 +371,40 @@ class OrderService
             ->first();
     }
 
+    /**
+     * 计算支付方式手续费/优惠调整额与最终实付金额（单位：分）。
+     * 正数表示加收手续费，负数表示支付优惠；折后实付金额保底不少于 1 分（¥0.01）。
+     */
+    public static function calculatePaymentAdjustment(
+        int $orderAmount,
+        float|int|string|null $percent,
+        int|string|null $fixed
+    ): array {
+        if ($orderAmount <= 0) {
+            return ['handling_amount' => null, 'payable_amount' => max(0, $orderAmount)];
+        }
+        $percentValue = is_numeric($percent) ? (float) $percent : 0.0;
+        $fixedValue = is_numeric($fixed) ? (int) $fixed : 0;
+        if ($percentValue == 0.0 && $fixedValue === 0) {
+            return ['handling_amount' => null, 'payable_amount' => $orderAmount];
+        }
+        $rawHandling = (int) round(($orderAmount * ($percentValue / 100)) + $fixedValue);
+        $payableAmount = max(1, $orderAmount + $rawHandling);
+        $effectiveHandling = $payableAmount - $orderAmount;
+        return [
+            'handling_amount' => $effectiveHandling === 0 ? null : $effectiveHandling,
+            'payable_amount' => $payableAmount,
+        ];
+    }
+
+    /**
+     * 获取订单扣除支付方式优惠后的实际现金支付额（正数手续费不计入折抵/退款基数）。
+     */
+    public static function effectivePaidAmount(Order $order): int
+    {
+        return max(0, (int) $order->total_amount + min(0, (int) ($order->handling_amount ?? 0)));
+    }
+
     /** Use exactly the same remaining-value calculation as a change of subscription. */
     public static function subscriptionSurplus(User $user, ?int $calculatedAt = null): array
     {
@@ -398,7 +432,7 @@ class OrderService
             $nowUserTraffic = Helper::transferToGB($user->transfer_enable);
             if (!$nowUserTraffic)
                 return;
-            $paidTotalAmount = ($lastOneTimeOrder->total_amount + $lastOneTimeOrder->balance_amount);
+            $paidTotalAmount = (self::effectivePaidAmount($lastOneTimeOrder) + $lastOneTimeOrder->balance_amount);
             if (!$paidTotalAmount)
                 return;
             $trafficUnitPrice = $paidTotalAmount / $nowUserTraffic;
@@ -420,7 +454,7 @@ class OrderService
                 return;
             }
 
-            $orderAmountSum = $orders->sum(fn($item) => $item->total_amount + $item->balance_amount + $item->surplus_amount - $item->refund_amount);
+            $orderAmountSum = $orders->sum(fn($item) => self::effectivePaidAmount($item) + $item->balance_amount + $item->surplus_amount - $item->refund_amount);
             $orderMonthSum = $orders->sum(fn($item) => self::STR_TO_TIME[PlanService::getPeriodKey($item->period)] ?? 0);
             $firstOrderAt = $orders->min('created_at');
             $expiredAt = Carbon::createFromTimestamp($firstOrderAt)->addMonths($orderMonthSum);
@@ -494,7 +528,7 @@ class OrderService
             return;
         }
 
-        $orderAmountSum = $orders->sum(fn($item) => $item->total_amount + $item->balance_amount + $item->surplus_amount - $item->refund_amount);
+        $orderAmountSum = $orders->sum(fn($item) => self::effectivePaidAmount($item) + $item->balance_amount + $item->surplus_amount - $item->refund_amount);
         $orderMonthSum = $orders->sum(fn($item) => self::STR_TO_TIME[PlanService::getPeriodKey($item->period)] ?? 0);
         $firstOrderAt = $orders->min('created_at');
         $expiredAt = Carbon::createFromTimestamp($firstOrderAt)->addMonths($orderMonthSum);

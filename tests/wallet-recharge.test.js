@@ -157,6 +157,6 @@ test('wallet browser assets are mirrored, cache-busted, and bundles match their 
   assert.deepEqual(zlib.gunzipSync(fs.readFileSync(path.join(root, 'theme/ElephantRoute/assets/umi.js.gz'))), bundle);
   assert.deepEqual(zlib.brotliDecompressSync(fs.readFileSync(path.join(root, 'theme/ElephantRoute/assets/umi.js.br'))), bundle);
   const view = fs.readFileSync(path.join(root, 'theme/ElephantRoute/dashboard.blade.php'), 'utf8');
-  assert.match(view, /elephant-route-wallet\.js\?v=\{\{\$version\}\}-er20261105walletCompact2/);
+  assert.match(view, /elephant-route-wallet\.js\?v=\{\{\$version\}\}-er20261210paymentDiscount1/);
   assert.ok(view.indexOf('elephant-route-wallet.js') < view.indexOf('type="module"'));
 });

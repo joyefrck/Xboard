@@ -56,11 +56,11 @@ window.XBOARD_TRANSLATIONS['en-US'] = {
           "description": "Domain for gateway notifications"
         },
         "handling_fee_percent": {
-          "label": "Percentage Fee (%)",
-          "placeholder": "0-100"
+          "label": "Percentage (%)",
+          "placeholder": "-100 to 100"
         },
         "handling_fee_fixed": {
-          "label": "Fixed Fee",
+          "label": "Fixed (cents)",
           "placeholder": "0"
         },
         "payment": {
