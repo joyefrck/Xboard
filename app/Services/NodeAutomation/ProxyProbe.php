@@ -10,9 +10,22 @@ use Symfony\Component\Process\Process;
 
 class ProxyProbe
 {
+    private ?array $candidateAccounts = null;
+    private ?array $candidateNodes = null;
+
+    /** Isolate a proposed mapping from scheduled checks, including in long-lived workers. */
+    public function candidate(array $accounts, ?array $nodes = null): static
+    {
+        $probe = clone $this;
+        $probe->candidateAccounts = $accounts;
+        $probe->candidateNodes = $nodes;
+        return $probe;
+    }
+
     public function nodes(NodeAutomationGroup $group): array
     {
-        $nodes = Server::all()->filter(fn ($node) => strtolower(rtrim($node->host, '.')) === $group->domain)->values();
+        $nodes = $this->candidateNodes !== null ? collect($this->candidateNodes)
+            : Server::all()->filter(fn ($node) => AutomationService::normalizeDomain($node->host) === $group->domain)->values();
         if ($nodes->isEmpty()) throw new AutomationException('该域名已没有关联节点');
         if ($nodes->count() > 16) throw new AutomationException('单个域名最多支持 16 个关联节点');
         return $nodes->all();
@@ -20,7 +33,8 @@ class ProxyProbe
 
     public function account(int $groupId): User
     {
-        $id = NodeAutomationSetting::find(1)?->probe_users_by_group[$groupId] ?? null;
+        $accounts = $this->candidateAccounts ?? NodeAutomationSetting::find(1)?->probe_users_by_group;
+        $id = $accounts[$groupId] ?? null;
         if (!$id) throw new AutomationException('请先为权限组 ' . $groupId . ' 配置公共检测账号');
         $user = User::find($id);
         if ($user && (int) $user->group_id !== $groupId) {
@@ -48,7 +62,7 @@ class ProxyProbe
         foreach ($groupIds as $groupId) {
             try { $user = $this->account($groupId); }
             catch (AutomationException $e) { continue; }
-            $available ??= ServerService::getAvailableUsers($node);
+            $available ??= ServerService::getAvailableUsers($node, $this->candidateAccounts === null ? null : array_values($this->candidateAccounts));
             if ($available->contains('id', $user->id)) return $user;
         }
         throw new AutomationException('节点 ' . ($node->code ?: $node->id) .
@@ -57,10 +71,18 @@ class ProxyProbe
 
     public function fingerprint(NodeAutomationGroup $group): string
     {
+        return $this->identityHash($group);
+    }
+
+    // An expired account can still identify the previously approved configuration.
+    // It is never used for a network request or to authorize the replacement.
+    public function identityHash(NodeAutomationGroup $group, ?User $previous = null): string
+    {
         $values = [];
         foreach ($this->nodes($group) as $node) {
             ProbeProtocol::assertSupported($node, true);
-            $user = $this->user($group, $node);
+            $user = $previous && in_array((int) $previous->group_id, array_map('intval', $node->group_ids ?? []), true)
+                ? $previous : $this->user($group, $node);
             $values[] = [$node->id, $node->host, $node->port, $node->parent_id, $node->protocol_settings,
                 $node->type, $node->generateServerPassword($user), $user->id];
         }

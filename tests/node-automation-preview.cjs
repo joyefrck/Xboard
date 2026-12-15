@@ -7,6 +7,10 @@ const root = path.resolve(__dirname, '..');
 const stamp = () => new Date().toISOString();
 const connection = { id: 1, zone_name: 'example.test', zone_id: 'fixture-zone', verified_at: stamp() };
 const permissionGroups = [{ id: 1, name: 'level2' }, { id: 2, name: 'level3' }];
+const accounts = [{ id: 5, email: 'probe@example.test', banned: false, group_id: 1 },
+  { id: 6, email: 'probe2@example.test', banned: false, group_id: 2 },
+  { id: 7, email: 'new@example.test', banned: false, group_id: 1 }];
+const changes = new Map();
 let probeAccounts = [{ group_id: 1, id: 5, email: 'probe@example.test' }];
 const groups = [{ id: 1, domain: 'us.example.test', enabled: false, state: 'paused', current_ip: '198.51.100.10', failures: 0,
   latest_check: { status: 'pass', nodes: [1,2,3].map(node_id=>({node_id,ok:true})), checked_at: stamp() },
@@ -44,15 +48,28 @@ const server = http.createServer(async (req, res) => {
     const data = body ? JSON.parse(body) : Object.fromEntries(url.searchParams);
     const group = groups.find(g => g.id === Number(data.group_id || data.id) || g.domain === data.domain);
     const action = url.pathname.split('/server/automation')[1];
-    if (action === '/fetch') return json({ connection, groups, probe_accounts: probeAccounts, permission_groups: permissionGroups });
-    if (action === '/users') return json([{ id: 5, email: 'probe@example.test', banned: false, group_id: 1 }, { id: 6, email: 'probe2@example.test', banned: false, group_id: 2 }].filter(u => u.group_id === Number(data.group_id)));
+    if (action === '/fetch') return json({ connection, groups, probe_accounts: probeAccounts, permission_groups: permissionGroups, account_changes: [...changes.values()] });
+    if (action === '/users') return json(accounts.filter(u => u.group_id === Number(data.group_id) &&
+      (u.email.includes(data.search) || String(u.id) === data.search)));
     if (action === '/connection/save') { connection.zone_name = data.zone_name; connection.verified_at = null; return json(connection); }
     if (action === '/connection/verify') { connection.verified_at = stamp(); return json(connection); }
     if (action === '/probe-user/save') {
-      probeAccounts = probeAccounts.filter(a => a.group_id !== data.group_id);
-      if (data.user_id) probeAccounts.push({ group_id: data.group_id, id: data.user_id, email: data.user_id === 5 ? 'probe@example.test' : 'probe2@example.test' });
-      for (const g of groups) { g.backups.forEach(b => { if (!['active', 'needs_review'].includes(b.state)) b.state = 'unchecked'; }); }
-      return json(probeAccounts);
+      const affected = groups.filter(g => g.nodes.some(n => n.group_ids.includes(String(data.group_id))));
+      const active = affected.some(g => g.enabled);
+      if (active && !data.user_id) {
+        res.writeHead(422, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ status: 'fail', message: '清除后没有可用检测账号，请直接更换账号' }));
+      }
+      const apply = () => {
+        probeAccounts = probeAccounts.filter(a => a.group_id !== data.group_id);
+        if (data.user_id) probeAccounts.push(accounts.find(u => u.id === data.user_id));
+        for (const g of affected) g.backups.forEach(b => { if (!['active', 'needs_review'].includes(b.state)) b.state = 'unchecked'; });
+        changes.delete(data.group_id);
+      };
+      if (!active) { apply(); return json({ status: 'completed' }); }
+      changes.set(data.group_id, { ...data, status: 'pending', message: '正在验证，原配置继续生效' });
+      setTimeout(apply, 2000);
+      return json({ status: 'pending' });
     }
     if (action === '/save') { group.record_id = 'fixture-record-' + group.id; group.state = 'paused'; group.current_ip ||= '198.51.100.50'; return json(group); }
     if (action === '/match') return json({ id: 'fixture-record', content: group.current_ip });

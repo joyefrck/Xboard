@@ -6,9 +6,9 @@ use App\Http\Controllers\Controller;
 use App\Models\{NodeAutomationConnection as Connection, NodeAutomationGroup as Group,
     NodeAutomationBackup as Backup, NodeAutomationLog as Event, NodeAutomationCheck as Observation,
     NodeAutomationSetting as Setting, Server, ServerGroup, User};
-use App\Services\NodeAutomation\{AutomationService, AutomationException, CloudflareDns, ProxyProbe};
+use App\Services\NodeAutomation\{AutomationService, AutomationException, CloudflareDns, ProbeAccountChange};
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\{Cache, DB};
+use Illuminate\Support\Facades\Cache;
 
 class AutomationController extends Controller
 {
@@ -45,8 +45,10 @@ class AutomationController extends Controller
                 $user = $users->get($userId);
                 $accounts[] = ['group_id' => (int) $groupId, 'id' => (int) $userId, 'email' => $user?->email];
             }
+            $permissions = ServerGroup::orderBy('id')->get(['id', 'name']);
             return ['connection' => Connection::first(), 'groups' => $rows,
-                'probe_accounts' => $accounts, 'permission_groups' => ServerGroup::orderBy('id')->get(['id', 'name']),
+                'probe_accounts' => $accounts, 'permission_groups' => $permissions,
+                'account_changes' => ProbeAccountChange::statuses($permissions->modelKeys()),
                 'interval' => 60, 'threshold' => 3, 'cooldown' => 600];
         });
     }
@@ -130,41 +132,9 @@ class AutomationController extends Controller
     {
         $data = $request->validate(['group_id' => 'required|integer|min:1|exists:v2_server_group,id',
             'user_id' => 'present|nullable|integer|min:1|exists:v2_user,id']);
-        return $this->respond(function () use ($data) {
-            $lock = Cache::lock('node-automation:connection', 30);
-            if (!$lock->get()) throw new AutomationException('公共配置正在更新');
-            $locks = [];
-            try {
-                foreach (Group::orderBy('id')->get() as $group) {
-                    $groupLock = Cache::lock('node-automation:group:' . $group->id, 600);
-                    if (!$groupLock->get()) throw new AutomationException('请等待检测任务完成后再更新公共检测账号');
-                    $locks[] = $groupLock;
-                    $this->service->requireEditable($group);
-                }
-                return DB::transaction(function () use ($data) {
-                    $setting = Setting::find(1) ?? new Setting();
-                    $mapping = $setting->probe_users_by_group ?? [];
-                    $groupId = (int) $data['group_id'];
-                    $userId = isset($data['user_id']) ? (int) $data['user_id'] : null;
-                    $changed = ($mapping[$groupId] ?? null) !== $userId;
-                    if ($userId) $mapping[$groupId] = $userId;
-                    else unset($mapping[$groupId]);
-                    $setting->forceFill(['id' => 1, 'probe_user_id' => null, 'probe_users_by_group' => $mapping])->save();
-                    $user = $userId ? (new ProxyProbe())->account($groupId) : null;
-                    if ($changed) {
-                        Group::query()->update(['config_hash' => null, 'failures' => 0,
-                            'reason' => '公共检测账号已更新，请重新验证配置和备用']);
-                        Backup::whereNotIn('state', ['active', 'needs_review'])
-                            ->update(['state' => 'unchecked', 'tested_at' => null, 'tested_hash' => null]);
-                        Observation::query()->delete();
-                    }
-                    return ['group_id' => $groupId, 'account' => $user ? ['id' => $user->id, 'email' => $user->email] : null];
-                });
-            } finally {
-                foreach ($locks as $groupLock) $groupLock->release();
-                $lock->release();
-            }
-        });
+        return $this->respond(fn () => app(ProbeAccountChange::class)->submit(
+            (int) $data['group_id'], isset($data['user_id']) ? (int) $data['user_id'] : null
+        ));
     }
 
     public function match(Request $request)
@@ -178,10 +148,11 @@ class AutomationController extends Controller
         $data = $request->validate(['search' => 'required|string|min:1|max:100',
             'group_id' => 'required|integer|min:1|exists:v2_server_group,id']);
         // This endpoint returns identifiers for admin selection, never auth material.
-        $users = User::query()->where('group_id', $data['group_id'])->where(function ($query) use ($data) {
-            $query->where('email', 'like', '%' . $data['search'] . '%')
-                ->orWhere('id', ctype_digit($data['search']) ? (int) $data['search'] : -1);
-        })->limit(20)->get(['id', 'email', 'banned', 'expired_at', 'group_id']);
+        $exactId = ctype_digit($data['search']) ? (int) $data['search'] : -1;
+        $users = User::query()->where('group_id', $data['group_id'])->where(function ($query) use ($data, $exactId) {
+            $query->where('email', 'like', '%' . $data['search'] . '%')->orWhere('id', $exactId);
+        })->orderByRaw('CASE WHEN id = ? OR email = ? THEN 0 ELSE 1 END', [$exactId, $data['search']])
+            ->orderBy('id')->limit(20)->get(['id', 'email', 'banned', 'expired_at', 'group_id']);
         return $this->success($users);
     }
 

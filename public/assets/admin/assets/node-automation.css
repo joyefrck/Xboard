@@ -79,11 +79,16 @@
 .na-binding ul{margin:0;padding:0;list-style:none}.na-binding li{margin:4px 0}.na-binding p{margin:0}.na-binding-cell{min-width:160px}.na-binding-cell .na-muted{font-size:12px}
 .na-connection,.na-log{border:1px solid hsl(var(--border));border-radius:8px;background:hsl(var(--background));margin:16px 0;padding:20px}
 .na-connection>.na-section-title{margin-top:0}.na-connection .na-muted{margin:12px 0}
-.na-user{padding:12px 0;border-bottom:1px solid hsl(var(--border));margin-bottom:12px}.na-user>.na-actions{margin-top:8px}.na-user select{flex:1;max-width:440px;min-width:180px}
-.node-automation .na-account-row{padding:16px 0;border-bottom:1px solid hsl(var(--border))}.node-automation .na-account-row:last-of-type{border-bottom:0}
-.node-automation .na-account-row h4{margin:0 0 12px;font-weight:600}.node-automation .na-account-row>.na-actions{margin-top:12px}
+.na-account-row{display:grid;grid-template-columns:minmax(180px,32%) minmax(0,1fr);gap:16px;align-items:start;padding:14px 0;border-top:1px solid hsl(var(--border));overflow-wrap:anywhere}
+.na-account-info h4{margin:0;font-weight:600}.na-account-edit{padding:3px 0;max-width:620px}.na-account-empty{padding-right:72px}.na-account-edit input{flex:1;width:0}
+.na-account-edit .na-muted,.na-account-edit .na-error,.na-matches{margin:6px 0 0}
+.na-matches{max-height:180px;overflow:auto;color:hsl(var(--muted-foreground))}
+.na-matches button{display:block;text-align:left;width:100%;padding:7px 12px;min-height:36px;border-radius:6px;color:hsl(var(--foreground))}
+.na-matches button:disabled{opacity:.55}.na-matches button:hover,.na-matches button:focus-visible{background:hsl(var(--accent))}
+@media(max-width:850px){.na-account-row{grid-template-columns:1fr;gap:6px}.na-account-info{display:flex;flex-wrap:wrap;gap:4px 12px}.na-account-edit{max-width:none}}
+@media(max-width:520px){.na-account-empty{padding-right:0}.na-account-edit input{flex-basis:100%}}
 @container(max-width:1000px){.na-pool-heading,.na-group{grid-template-columns:minmax(180px,1fr) 140px 130px}.na-pool-heading>span:last-child{display:none}.na-row-actions{grid-column:1/-1;padding-top:12px;border-top:1px solid hsl(var(--border)/.6)}}
 @container(max-width:540px){.na-pool-heading{display:none}.na-group{grid-template-columns:minmax(0,1fr) auto;padding:16px;gap:12px}.na-domain{grid-column:1/-1}.na-current-ip{display:flex;flex-direction:column;gap:4px;font-size:13px}.na-mobile-label{display:block;font-size:12px}.na-group-status{align-items:flex-end}.na-row-actions{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;align-items:stretch}.na-row-actions .na-button{width:100%;white-space:normal;min-height:38px;line-height:1.5}}
-@media(max-width:760px){.node-automation h2{font-size:22px}.na-tabs{gap:16px}.na-pool-toolbar{align-items:stretch}.na-pool-toolbar>.na-actions{width:100%;flex-wrap:nowrap}.na-pool-toolbar input{width:auto;flex:1}.na-dialog{width:calc(100vw - 24px);max-height:90dvh}.na-dialog-header{padding:14px 16px;gap:12px}.na-dialog-header h3{font-size:15px}.na-dialog-content{padding:16px}.na-overview{grid-template-columns:repeat(2,minmax(0,1fr))}.na-grid{grid-template-columns:1fr}.na-backup-form,.na-connection,.na-log{padding:16px}.na-user>.na-actions>input{width:100%}.na-user select{max-width:none;width:100%}.na-note>.na-button{margin:8px 0 0}}
+@media(max-width:760px){.node-automation h2{font-size:22px}.na-tabs{gap:16px}.na-pool-toolbar{align-items:stretch}.na-pool-toolbar>.na-actions{width:100%;flex-wrap:nowrap}.na-pool-toolbar input{width:auto;flex:1}.na-dialog{width:calc(100vw - 24px);max-height:90dvh}.na-dialog-header{padding:14px 16px;gap:12px}.na-dialog-header h3{font-size:15px}.na-dialog-content{padding:16px}.na-overview{grid-template-columns:repeat(2,minmax(0,1fr))}.na-grid{grid-template-columns:1fr}.na-backup-form,.na-connection,.na-log{padding:16px}.na-note>.na-button{margin:8px 0 0}}
 @keyframes na-dialog-enter{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
 @media(prefers-reduced-motion:reduce){.na-dialog[open]{animation:none}.na-button,.na-filter{transition:none}}

@@ -4,7 +4,7 @@ require __DIR__.'/node-automation.php';
 use App\Http\Controllers\V2\Admin\Server\AutomationController;
 use App\Models\{Server, User, NodeAutomationSetting as Setting, NodeAutomationGroup as ApiGroup,
     NodeAutomationCheck as ApiCheck, NodeAutomationBackup as ApiBackup, NodeAutomationLog as ApiEvent};
-use App\Services\NodeAutomation\{ProxyProbe, AutomationException};
+use App\Services\NodeAutomation\{ProxyProbe, AutomationException, ProbeAccountChange};
 use Illuminate\Http\{Request, JsonResponse};
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Contracts\{Routing\ResponseFactory, Cache\Repository as CacheRepository, Bus\Dispatcher as BusDispatcher};
@@ -105,8 +105,19 @@ $other=User::create(['email'=>'other@example.test','uuid'=>'00000000-0000-4000-8
 $saveUser=fn(int $groupId, ?int $userId)=>payload($controller->probeUserSave(request(['group_id'=>$groupId,'user_id'=>$userId])));
 $data=$saveUser(1,$user->id);
 expect($data['status']==='success','level2 account saved independently of DNS');
+$g->update(['enabled'=>true,'config_hash'=>'keep','failures'=>2]);
+$b->update(['state'=>'ready','tested_at'=>now(),'tested_hash'=>'keep']);
+ApiCheck::create(['group_id'=>$g->id,'ip'=>$g->current_ip,'status'=>'pass','checked_at'=>now()]);
+$unrelated=operation($g,'test');
+$busyLock=Illuminate\Support\Facades\Cache::lock('node-automation:group:'.$g->id,600);
+$busyLock->get();
 $data=$saveUser(2,$other->id);
 expect($data['status']==='success','level3 can configure a separate account');
+expect($g->refresh()->enabled && $g->config_hash==='keep' && $g->failures===2 &&
+    $b->refresh()->tested_hash==='keep' && ApiCheck::where('group_id',$g->id)->exists(),'unrelated busy automation and evidence preserved');
+$busyLock->release();
+$unrelated->update(['status'=>'cancelled']);
+$g->update(['enabled'=>false]);
 expect(Setting::find(1)->probe_users_by_group==[1=>$user->id,2=>$other->id],'both permission group accounts persist');
 $probe=new ProxyProbe();
 $jp=ApiGroup::create(['domain'=>'jp.example.test','enabled'=>false,'state'=>'paused','config_hash'=>'old-hash']);
@@ -135,21 +146,24 @@ $data=$saveUser(1,$other->id);
 expect($data['status']==='fail'&&Setting::find(1)->probe_users_by_group[1]===$user->id,'wrong group user cannot overwrite mapping');
 $g->update(['enabled'=>true]);
 $data=$saveUser(2,null);
-expect($data['status']==='fail'&&isset(Setting::find(1)->probe_users_by_group[2]),'enabled strategy blocks account mutation');
+expect($data['status']==='fail'&&isset(Setting::find(1)->probe_users_by_group[2]),'removing the last effective identity on a running domain is rejected');
 $controller->pause(request(['id'=>$g->id]));
 $pending=operation($jp,'test');
 $data=$saveUser(2,null);
-expect($data['status']==='fail','pending operation blocks account mutation');
+expect($data['data']['status']==='pending','busy policy defers the account change without manual pause');
+$job=end($bus->jobs);
+$changes=app(ProbeAccountChange::class);
+expect(!$changes->advance(2,$job->token) && isset(Setting::find(1)->probe_users_by_group[2]),'pending operation protects active mapping');
 $pending->update(['status'=>'cancelled']);
 $groupLock=Illuminate\Support\Facades\Cache::lock('node-automation:group:'.$jp->id,600);$groupLock->get();
-$data=$saveUser(2,null);$groupLock->release();
-expect($data['status']==='fail','in-flight detection lock blocks account mutation');
+expect(!$changes->advance(2,$job->token),'in-flight detection lock defers account mutation');
+$groupLock->release();
 $g->update(['config_hash'=>'old-hash','failures'=>2]);
 $b->update(['state'=>'ready','tested_at'=>now(),'tested_hash'=>'old-hash']);
 $quarantined=ApiBackup::create(['group_id'=>$jp->id,'name'=>'old','ip'=>'9.9.9.9','state'=>'needs_review','enabled'=>false]);
 ApiCheck::create(['group_id'=>$g->id,'ip'=>$g->current_ip,'status'=>'pass','checked_at'=>now()]);
-$data=$saveUser(2,null);
-expect($data['status']==='success'&&!isset(Setting::find(1)->probe_users_by_group[2]),'clear removes only selected group account');
+$job->handle($changes);
+expect(!isset(Setting::find(1)->probe_users_by_group[2]),'queued clear removes only selected group account after busy lock released');
 expect($g->refresh()->config_hash===null&&$jp->refresh()->config_hash===null&&$g->failures===0,'account change invalidates configurations and failure streak');
 expect($b->refresh()->state==='unchecked'&&$b->tested_hash===null&&ApiCheck::count()===0,'old observations and certifications cleared');
 expect($quarantined->refresh()->state==='needs_review'&&!$quarantined->enabled,'account changes never rearm quarantined VPS');
@@ -226,4 +240,93 @@ expect($scoped['total']===12&&array_unique(array_column($scoped['data'],'group_i
     'domain modal query excludes all other domain records');
 $empty=payload($controller->logs(request(['id'=>999999])))['data'];
 expect($empty['total']===0&&$empty['data']===[],'unknown domain returns empty log page');
+
+// Live changes are verified in isolation, while regular probes still use the old account.
+$liveProbe=new class extends ProxyProbe {
+    public static bool $pass=false;
+    public static ?string $failDomain=null;
+    public static array $calls=[];
+    public function targets():array { return ['https://fixture.test/204']; }
+    public function check(ApiGroup $group,string $ip,array $targets):array {
+        self::$calls[]=[$group->domain,$ip,$this->user($group,$this->nodes($group)[0])->id];
+        return ['ok'=>self::$pass && self::$failDomain!==$group->domain,'nodes'=>[]];
+    }
+};
+$changes=new ProbeAccountChange($liveProbe);
+$replacement=User::create(['email'=>'replacement@example.test','uuid'=>(string)Str::uuid(),
+    'group_id'=>2,'expired_at'=>time()+86400,'transfer_enable'=>100000]);
+$jpNode->update(['group_ids'=>['2']]);
+$jp->update(['enabled'=>true,'state'=>'healthy','record_id'=>'existing','current_ip'=>'198.51.100.10',
+    'config_hash'=>$probe->fingerprint($jp),'failures'=>2]);
+$bk=ApiBackup::create(['group_id'=>$jp->id,'name'=>'ready','ip'=>'198.51.100.11','state'=>'ready','tested_hash'=>$jp->config_hash]);
+$initial=$jp->config_hash;
+$data=$saveUser(2,$replacement->id);
+expect($data['data']['status']==='pending' && $probe->user($jp,$jpNode)->id===$other->id,'replacement is staged before live verification');
+$job=end($bus->jobs);
+expect($job->queue==='node_automation' && $job->connection==='node_automation','verification uses dedicated worker');
+$progress=payload($controller->fetch())['data']['account_changes'];
+expect($progress[0]['status']==='pending' && !isset($progress[0]['token'],$progress[0]['verified']),'only public progress returned');
+expect($saveUser(2,$replacement->id)['status']==='fail','double submission cannot overwrite pending change');
+$job->handle($changes);
+expect($liveProbe::$calls===[[$jp->domain,$jp->current_ip,$replacement->id]],'only changed active domain probed using new account');
+expect($probe->user($jp,$jpNode)->id===$other->id && $jp->refresh()->config_hash===$initial && $jp->failures===2 &&
+    $bk->refresh()->state==='ready' && $jp->enabled,'failed verification preserves live configuration and history');
+expect(payload($controller->fetch())['data']['account_changes'][0]['status']==='failed','failure visible to administrator');
+$liveProbe::$pass=true;
+$saveUser(2,$replacement->id);
+$retry=end($bus->jobs);
+$job->handle($changes);
+expect($probe->user($jp,$jpNode)->id===$other->id,'stale job cannot commit over newer request');
+$groupLock->get();
+expect(!$changes->advance(2,$retry->token) && $jp->refresh()->config_hash===$initial,'locked policy keeps old configuration');
+$groupLock->release();
+expect(count($liveProbe::$calls)===1,'busy domain is not probed concurrently');
+$writeLock=Illuminate\Support\Facades\Cache::lock('node-automation:connection',30);$writeLock->get();
+expect(!$changes->advance(2,$retry->token) && count($liveProbe::$calls)===2,'verified result staged while settings writer busy');
+$writeLock->release();
+$jp->update(['current_ip'=>'198.51.100.22']);
+$retry->handle($changes);
+expect(end($liveProbe::$calls)[1]===$jp->current_ip,'changed IP requires fresh verification');
+expect($probe->user($jp,$jpNode)->id===$replacement->id && $jp->refresh()->config_hash===$probe->fingerprint($jp)
+    && $jp->enabled && $jp->failures===0 && $jp->record_id==='existing' && $bk->refresh()->state==='unchecked',
+    'validated identity replaces the old one without pausing or rebinding');
+expect(payload($controller->fetch())['data']['account_changes']===[],'finished changes no longer pending');
+$jpNode->update(['port'=>'7777']);
+expect($saveUser(2,$other->id)['status']==='fail','cannot silently approve an unrelated node change');
+$jpNode->update(['port'=>'1003']);
+$replacement->update(['banned'=>true]);
+expect($saveUser(2,$other->id)['data']['status']==='pending','expired or banned account can be replaced');
+end($bus->jobs)->handle($changes);
+expect($jp->refresh()->config_hash===$probe->fingerprint($jp) && $jp->enabled,'repair keeps automation enabled');
+$jpNode->update(['group_ids'=>['2','1']]);
+$jp->update(['config_hash'=>$probe->fingerprint($jp),'failures'=>2]);
+$groupLock->get();
+expect($saveUser(2,null)['data']['status']==='completed' && $jp->refresh()->failures===2 && $jp->enabled,
+    'unused secondary group is not a dependency even while busy');
+$groupLock->release();
+
+$saveUser(2,$other->id);
+$g->update(['enabled'=>true,'config_hash'=>$probe->fingerprint($g),'failures'=>1]);
+$jpNode->update(['group_ids'=>['2']]);
+$jp->update(['config_hash'=>$probe->fingerprint($jp)]);
+$replacement->update(['banned'=>false]);
+$liveProbe::$calls=[];$liveProbe::$failDomain=$jp->domain;
+$saveUser(2,$replacement->id);
+end($bus->jobs)->handle($changes);
+expect(count($liveProbe::$calls)===2 && $g->refresh()->failures===1 && $jp->refresh()->failures===2 &&
+    $g->config_hash===$probe->fingerprint($g) && $jp->config_hash===$probe->fingerprint($jp) &&
+    Setting::find(1)->probe_users_by_group[2]===$other->id,'second failed domain prevents partial updates');
+$liveProbe::$failDomain=null;
+$saveUser(2,$replacement->id);
+end($bus->jobs)->handle($changes);
+expect($g->refresh()->enabled && $jp->refresh()->enabled && $g->config_hash===$probe->fingerprint($g)
+    && $jp->config_hash===$probe->fingerprint($jp) && Setting::find(1)->probe_users_by_group[2]===$replacement->id,
+    'all changed domains use the same validated new mapping');
+$g->update(['enabled'=>false]);
+$jpNode->update(['group_ids'=>['2','1']]);
+$jp->update(['config_hash'=>$probe->fingerprint($jp)]);
+expect($saveUser(1,null)['data']['status']==='pending','clear with another usable account is staged');
+end($bus->jobs)->handle($changes);
+expect($jp->refresh()->enabled && $probe->user($jp,$jpNode)->id===$replacement->id &&
+    $jp->config_hash===$probe->fingerprint($jp),'clearing an active identity switches to the verified alternate');
 echo 'node automation API: '.($checks-$baseline)." checks passed\n";

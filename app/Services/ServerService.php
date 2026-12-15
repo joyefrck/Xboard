@@ -89,7 +89,7 @@ class ServerService
      * @param array $groupIds
      * @return Collection
      */
-    public static function getAvailableUsers(Server $node)
+    public static function getAvailableUsers(Server $node, ?array $candidateIds = null)
     {
         $users = User::query()
             ->leftJoin('v2_user_traffic_packages as traffic_packages', function ($join) {
@@ -98,6 +98,7 @@ class ServerService
                     ->where('traffic_packages.remaining_bytes', '>', 0);
             })
             ->whereIn('v2_user.group_id', $node->group_ids)
+            ->when($candidateIds !== null, fn ($query) => $query->whereIn('v2_user.id', $candidateIds))
             ->where('v2_user.banned', 0)
             ->select([
                 'v2_user.id',

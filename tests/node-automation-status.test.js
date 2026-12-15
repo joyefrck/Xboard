@@ -50,3 +50,34 @@ test('status multiselect forms a union, combines with search and preserves node 
   assert.deepEqual(filterGroups(rows, '', ['healthy_no_backup']), [rows[3]]);
   assert.deepEqual(filterGroups(rows), rows); // Clearing both controls restores every domain.
 });
+
+test('account editing stays available beside running policies and only locks the pending row', async () => {
+  const { createAutomationPage } = await moduleReady;
+  const data = {
+    groups: [{ ...group('healthy'), enabled: true, pending_operation: { status: 'running' } }],
+    permission_groups: [{ id: 1, name: 'level2' }, { id: 2, name: 'level3' }],
+    probe_accounts: [{ group_id: 1, id: 42, email: 'probe@example.test' }],
+    account_changes: [{ group_id: 2, status: 'pending', user_id: 43, message: '正在验证' }],
+  };
+  const inputs = {};
+  const React = {
+    useState: initial => [initial?.permission_groups ? data : initial, () => {}],
+    useRef: value => ({ current: value }), useEffect() {},
+    createElement(type, props, ...children) {
+      if (type?.name === 'GroupAccountRow') return type(props);
+      if (type === 'input') inputs[props['aria-label']] = props;
+      return { type, props, children };
+    },
+  };
+  const original = global.window;
+  try {
+    global.window = { settings: { secure_path: 'preview' } };
+    createAutomationPage({ React, layout: {} })();
+    assert.ok(inputs['筛选域名或节点']);
+    assert.equal(inputs['level2 公共检测账号搜索'].disabled, false);
+    assert.equal(inputs['level3 公共检测账号搜索'].disabled, true);
+  } finally {
+    if (original === undefined) delete global.window;
+    else global.window = original;
+  }
+});

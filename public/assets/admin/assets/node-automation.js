@@ -64,40 +64,87 @@ export function createAutomationPage({ React: R, api, layout }) {
       h('p', { className: 'na-muted' }, '这台备用关联以上全部节点，沿用原 NodeID；切换时只更新这个域名的 IP。'));
   }
 
-  function UserPicker({ group, value, selected, onChange, disabled }) {
+  function GroupAccountRow({ group, selected, change, reload }) {
     const [search, setSearch] = R.useState('');
-    const [users, setUsers] = R.useState([]);
-    const [error, setError] = R.useState('');
+    const [results, setResults] = R.useState([]);
+    const [choice, setChoice] = R.useState(null);
     const [busy, setBusy] = R.useState(false);
-    async function find() {
-      setBusy(true); setError('');
-      try { setUsers(await call('/users', { search, group_id: group.id }, 'get')); }
-      catch (e) { setError(e.message || '搜索失败'); }
+    const [searching, setSearching] = R.useState(false);
+    const [error, setError] = R.useState('');
+    const [notice, setNotice] = R.useState('');
+    const waiting = change?.status === 'pending';
+    const disabled = busy || waiting;
+    const pendingChange = R.useRef(null);
+    R.useEffect(() => {
+      if (waiting) pendingChange.current = change;
+      else if (pendingChange.current && (selected?.id ?? null) === pendingChange.current.user_id) {
+        setNotice(selected ? '验证通过，已保存' : '已清除');
+        pendingChange.current = null;
+      } else pendingChange.current = null;
+    }, [waiting, change?.user_id, selected?.id]);
+    const query = search.trim();
+    const candidate = choice || results.find(u => !u.banned &&
+      (String(u.id) === query || u.email?.toLowerCase() === query.toLowerCase()));
+    const canSave = !disabled && candidate && candidate.id !== selected?.id;
+    const describe = u => '#' + u.id + ' ' + (u.email || '账号已删除');
+
+    R.useEffect(() => {
+      if (!query || choice || waiting) return;
+      let current = true;
+      const timer = setTimeout(async () => {
+        try {
+          const users = await call('/users', { search: query, group_id: group.id }, 'get');
+          if (current) setResults(users);
+        } catch (e) { if (current) setError(e.message || '搜索失败'); }
+        finally { if (current) setSearching(false); }
+      }, 300);
+      return () => { current = false; clearTimeout(timer); };
+    }, [query, choice, waiting]);
+    R.useEffect(() => {
+      if (!notice) return;
+      const timer = setTimeout(() => setNotice(''), 3000);
+      return () => clearTimeout(timer);
+    }, [notice]);
+
+    async function save(userId) {
+      if (disabled) return;
+      if (!userId && !window.confirm('清除 ' + group.name + ' 的检测账号？如有运行中的节点缺少可用账号，将保留原配置。')) return;
+      setBusy(true); setError(''); setNotice('');
+      try {
+        const result = await call('/probe-user/save', { group_id: group.id, user_id: userId });
+        setSearch(''); setResults([]); setChoice(null); setSearching(false);
+        if (result.status === 'pending') pendingChange.current = { user_id: userId };
+        else setNotice(userId ? '已保存' : '已清除');
+        await reload();
+      } catch (e) { setError(e.message || '保存失败'); }
       finally { setBusy(false); }
     }
-    return h('div', { className: 'na-user' },
-      h('div', { className: 'na-actions' },
-        h('input', { 'aria-label': group.name + ' 公共检测账号搜索', placeholder: '邮箱或用户 ID', value: search,
-          onChange: e => setSearch(e.target.value), disabled }),
-        button(busy ? '搜索中…' : '搜索账号', find, disabled || busy || search.trim().length < 1),
-        h('select', { 'aria-label': group.name + ' 公共检测账号', value: value || '', disabled,
-          onChange: e => onChange(e.target.value ? Number(e.target.value) : null) },
-          h('option', { value: '' }, '选择公共检测账号'),
-          value && !users.some(u => u.id === Number(value)) ? h('option', { value }, '#' + value + (selected?.email && selected.id === Number(value) ? ' ' + selected.email : '')) : null,
-          users.map(u => h('option', { key: u.id, value: u.id, disabled: !!u.banned }, '#' + u.id + ' ' + u.email + (u.banned ? '（已封禁）' : ''))))),
-      error ? h('p', { role: 'alert', className: 'na-error' }, error) : null);
-  }
-
-  function GroupAccountRow({ group, selected, perform, disabled }) {
-    const [value, setValue] = R.useState(selected?.id || null);
-    R.useEffect(() => { setValue(selected?.id || null); }, [selected?.id]);
+    const problem = error || (!query && change?.status === 'failed' ? change.message : '');
+    const status = waiting ? (change.user_id ? '更换为 #' + change.user_id : '清除账号') + ' · ' + change.message : notice;
     return h('div', { className: 'na-account-row' },
-      h('h4', null, group.name + ' · #' + group.id),
-      selected ? h('p', { className: 'na-muted' }, '已保存：#' + selected.id + (selected.email ? ' ' + selected.email : '（账号已删除）')) : null,
-      h(UserPicker, { group, value, selected, onChange: setValue, disabled }),
-      h('div', { className: 'na-actions' },
-        button('保存 ' + group.name + ' 检测账号', () => perform('/probe-user/save', { group_id: group.id, user_id: value }), !value || disabled, 'na-primary'),
-        button('清除 ' + group.name + ' 检测账号', () => perform('/probe-user/save', { group_id: group.id, user_id: null }), !selected || disabled)));
+      h('div', { className: 'na-account-info' }, h('h4', null, group.name + ' · #' + group.id),
+        h('span', { className: 'na-muted' }, selected ? describe(selected) : '未配置')),
+      h('div', { className: 'na-account-edit' },
+        h('div', { className: 'na-actions' + (selected ? '' : ' na-account-empty') },
+          h('input', { type: 'search', 'aria-label': group.name + ' 公共检测账号搜索', placeholder: '输入邮箱或用户 ID', autoComplete: 'off',
+            disabled, value: search, onChange: e => {
+              const value = e.target.value;
+              if (value.trim() !== query || choice) {
+                setChoice(null); setResults([]); setSearching(Boolean(value.trim())); setError(''); setNotice('');
+              }
+              setSearch(value);
+            }, onKeyDown: e => {
+              if (e.key === 'Enter' && canSave && !e.nativeEvent.isComposing) { e.preventDefault(); save(candidate.id); }
+            } }),
+          button(waiting ? '验证中…' : busy ? '提交中…' : '保存', () => save(candidate.id), !canSave, 'na-primary'),
+          selected ? button('清除', () => save(null), disabled, 'na-danger') : null),
+        query && !waiting && !choice ? h('div', { className: 'na-matches', role: 'status' },
+          searching ? '搜索中…' : candidate ? describe(candidate) + (candidate.id === selected?.id ? ' · 当前账号' : ' · 回车保存') :
+          results.length ? results.map(u => h('button', { key: u.id, type: 'button', disabled: !!u.banned || disabled,
+            onClick: () => { setChoice(u); setSearch(describe(u)); setError(''); } }, describe(u) + (u.banned ? '（已封禁）' : ''))) :
+          error ? null : '该权限组没有匹配的账号') : null,
+        problem ? h('div', { role: 'alert', className: 'na-error' }, problem) : null,
+        status ? h('div', { role: 'status', className: 'na-muted' }, status) : null));
   }
 
   function BackupForm({ group, initial, perform, cancel }) {
@@ -319,10 +366,12 @@ export function createAutomationPage({ React: R, api, layout }) {
     const tabs = [{ id: 'pool', name: '备用池' }, { id: 'settings', name: '固定配置' }, { id: 'logs', name: '全部切换记录' }];
     const live = R.useRef(true);
     const zoneInitialized = R.useRef(false);
+    const refreshId = R.useRef(0);
     async function load() {
+      const request = ++refreshId.current;
       try {
         const value = await call('/fetch', {}, 'get');
-        if (live.current) {
+        if (live.current && request === refreshId.current) {
           setData(value);
           if (!zoneInitialized.current) { setZone(value.connection?.zone_name || '443ds443.com'); zoneInitialized.current = true; }
         }
@@ -430,12 +479,12 @@ export function createAutomationPage({ React: R, api, layout }) {
       h('section', { className: 'na-connection', 'aria-label': '公共检测账号设置' },
         h('div', { className: 'na-section-title' }, h('h3', null, '公共检测账号'),
           h('span', { className: 'na-badge' }, data.probe_accounts?.length ? '已配置 ' + data.probe_accounts.length + ' 个权限组' : '尚未配置')),
-        h('p', { className: 'na-muted' }, '每个权限组分别选择一个 Xboard 订阅用户，例如 level2、level3 各配置一个。检测时按节点权限组选择账号；账号须属于该组、有效且有可用流量，检测会消耗少量流量。'),
+        h('p', { className: 'na-muted' }, '输入邮箱或用户 ID 搜索本组账号。保存后自动验证受影响的运行中域名，验证期间沿用原配置。'),
         data.permission_groups?.length ? data.permission_groups.map(group => h(GroupAccountRow, { key: group.id, group,
-          selected: data.probe_accounts?.find(a => a.group_id === group.id), perform,
-          disabled: busy || running || data.groups.some(g => g.enabled || g.pending_operation) })) :
+          selected: data.probe_accounts?.find(a => a.group_id === group.id), reload: load,
+          change: data.account_changes?.find(c => c.group_id === group.id) })) :
           h('p', { className: 'na-empty' }, '请先在「权限组管理」创建权限组。'),
-        h('p', { className: 'na-muted' }, '更换或清除账号前请先暂停所有自动化，并等待任务完成；保存后逐域名重新验证配置与备用。多权限组节点优先使用权限组 ID 较小的可用账号。'))),
+        h('p', { className: 'na-muted' }, '检测会消耗少量流量。多权限组节点优先使用权限组 ID 较小的可用账号。'))),
       h('div', { id: 'na-panel-logs', role: 'tabpanel', 'aria-labelledby': 'na-tab-logs', className: 'na-tab-panel', hidden: tab !== 'logs' },
         h('section', { className: 'na-log', 'aria-label': '全部切换记录' }, h(LogList, { active: tab === 'logs' }))),
       logs ? h(Dialog, { key: 'logs-' + logs.id, title: logs.domain + ' · 切换记录', close: () => setLogs(null), closeLabel: '关闭记录' }, h(LogList, { group: logs })) : null,
