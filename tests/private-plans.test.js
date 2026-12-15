@@ -92,3 +92,20 @@ test('exclusive plan search matches registered email or plan name without mixing
   assert.match(bundle, /name:"owner_email",render:/);
   assert.doesNotMatch(bundle, /name:"owner_user_id",render:/);
 });
+
+test('reuse submits only the selected binding and new email, including detached plans', () => {
+  const bundle = read('public/assets/admin/assets/index.js');
+  const start = bundle.indexOf('function xboardReusePayload(');
+  const end = bundle.indexOf('function XboardReusePlan(', start);
+  assert.ok(start >= 0 && end > start);
+  const payload = new Function(bundle.slice(start, end) + ';return xboardReusePayload')();
+  for (const owner of [41, null]) {
+    const plan = {id:20, owner_user_id:owner, group_id:9, prices:{monthly:500}, name:'old@example.test专属'};
+    assert.deepEqual(payload(plan, ' new@example.test '), {
+      id:20, expected_owner_id:owner ?? 0, expected_group_id:9, owner_email:'new@example.test'
+    });
+  }
+  assert.ok(bundle.includes('t.original.plan_type==="exclusive"&&t.original.reuse_candidate'));
+  assert.ok(bundle.includes('reuse:s=>O.post(Jt+"/plan/reuse",s)'));
+  assert.ok(bundle.includes('Ts.reuse(xboardReusePayload(plan, email))'));
+});

@@ -54,20 +54,29 @@ class PlanController extends Controller
             ->get()
             ->keyBy('plan_id');
 
-        $plans = Plan::orderBy('sort', 'ASC')
-            ->with([
-                'group:id,name'
-            ])
-            ->get();
+        $plans = Plan::orderBy('sort', 'ASC')->get();
+        // Custom placeholders have no group. Avoid matching null keys in the hasOne loader.
+        $plans->whereNotNull('group_id')->load('group:id,name');
 
         // Admin-only owner labels: do not expose user emails in public plan resources.
-        $ownerEmails = User::whereIn('id', $plans->where('plan_type', Plan::TYPE_EXCLUSIVE)
-            ->pluck('owner_user_id')->filter()->unique())->pluck('email', 'id');
-        $plans->each(function (Plan $plan) use ($statistics, $ownerEmails): void {
-            $plan->setAttribute('owner_email', $plan->isExclusive() ? $ownerEmails->get($plan->owner_user_id) : null);
+        $owners = User::whereIn('id', $plans->where('plan_type', Plan::TYPE_EXCLUSIVE)
+            ->pluck('owner_user_id')->filter()->unique())->get(['id', 'email', 'plan_id', 'expired_at'])->keyBy('id');
+        $plans->each(function (Plan $plan) use ($statistics, $owners, $timestamp): void {
+            if ($plan->group_id === null) {
+                $plan->setRelation('group', null);
+            }
+            $owner = $plan->isExclusive() ? $owners->get($plan->owner_user_id) : null;
+            $plan->setAttribute('owner_email', $owner?->email);
             $planStatistics = $statistics->get($plan->id);
             $plan->setAttribute('users_count', (int) ($planStatistics->users_count ?? 0));
             $plan->setAttribute('active_users_count', (int) ($planStatistics->active_users_count ?? 0));
+            if ($plan->isExclusive()) {
+                // Zero usable users can also mean banned or out of traffic. Check the term itself.
+                $stillAssigned = (int) $owner?->plan_id === (int) $plan->id;
+                $plan->setAttribute('reuse_candidate', $stillAssigned
+                    ? $owner->expired_at !== null && $owner->expired_at <= $timestamp && $plan->users_count === 1
+                    : $plan->users_count === 0);
+            }
         });
 
         return $this->success($plans);
@@ -76,6 +85,18 @@ class PlanController extends Controller
     public function save(PlanSave $request)
     {
         app(PrivatePlanService::class)->savePlan($request->validated(), (bool) $request->input('force_update'));
+        return $this->success(true);
+    }
+
+    public function reuse(Request $request, PrivatePlanService $service)
+    {
+        $data = $request->validate([
+            'id' => 'required|integer|min:1',
+            'expected_owner_id' => 'required|integer|min:0',
+            'expected_group_id' => 'required|integer|min:1',
+            'owner_email' => 'required|email|max:255',
+        ]);
+        $service->reusePlan($data['id'], $data['expected_owner_id'], $data['expected_group_id'], $data['owner_email']);
         return $this->success(true);
     }
 

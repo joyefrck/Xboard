@@ -34,7 +34,13 @@ class OrderResource extends JsonResource
                 'group_order_count' => count($refund->snapshot['order_ids'] ?? [$refund->order_id]),
             ] : null,
             'period' => PlanService::getLegacyPeriod((string)$this->period),
-            'plan' => $this->whenLoaded('plan', fn() => PlanResource::make($this->plan)),
+            'plan' => $this->whenLoaded('plan', function () {
+                // A reused plan can now contain a different customer's name and configuration.
+                if ($this->plan->isExclusive() && (int) $this->plan->owner_user_id !== (int) $this->user_id) {
+                    return ['id' => $this->plan_id, 'name' => '专属套餐 #' . $this->plan_id, 'plan_type' => 'exclusive'];
+                }
+                return PlanResource::make($this->plan);
+            }),
             'traffic_package' => $this->whenLoaded('trafficPackage', fn() => TrafficPackageResource::make($this->trafficPackage)),
             'payment' => $this->whenLoaded('payment', fn() => $this->payment ? [
                 'id' => $this->payment->id,

@@ -2,9 +2,10 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Casts\Attribute;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
-use Illuminate\Database\Eloquent\Casts\Attribute;
 
 /**
  * App\Models\ServerGroup
@@ -29,9 +30,17 @@ class ServerGroup extends Model
         return $this->hasMany(User::class, 'group_id', 'id');
     }
 
+    public function serverQuery(): Builder
+    {
+        // Existing node JSON may contain either "12" or 12. Match both exactly.
+        return Server::where(fn (Builder $query) => $query
+            ->whereJsonContains('group_ids', (string) $this->id)
+            ->orWhereJsonContains('group_ids', (int) $this->id));
+    }
+
     public function servers()
     {
-        return Server::whereJsonContains('group_ids', (string) $this->id)->get();
+        return $this->serverQuery()->get();
     }
 
     /**
@@ -40,7 +49,7 @@ class ServerGroup extends Model
     protected function serverCount(): Attribute
     {
         return Attribute::make(
-            get: fn () => Server::whereJsonContains('group_ids', (string) $this->id)->count(),
+            get: fn ($value) => $value ?? $this->serverQuery()->count(),
         );
     }
 }

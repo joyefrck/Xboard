@@ -37,6 +37,9 @@ $capsule->setAsGlobal();
 $capsule->bootEloquent();
 $app->instance('db', $capsule->getDatabaseManager());
 $app->instance('db.schema', $capsule->schema());
+$app->instance(Illuminate\Contracts\Routing\ResponseFactory::class, new class extends Illuminate\Routing\ResponseFactory {
+    public function __construct() {}
+});
 Facade::setFacadeApplication($app);
 $app->instance(TelegramGroupEligibilityService::class, new class extends TelegramGroupEligibilityService {
     public function grantFromOrder(Order $order): void {}
@@ -87,6 +90,7 @@ $schema->create('v2_server', function (Blueprint $t) {
     $t->integer('created_at')->nullable(); $t->integer('updated_at')->nullable();
 });
 $schema->create('v2_user_traffic_packages', function (Blueprint $t) {
+    $t->integer('plan_id')->nullable();
     $t->increments('id'); $t->integer('user_id'); $t->string('status');
     $t->bigInteger('total_bytes')->default(0); $t->bigInteger('remaining_bytes');
 });
@@ -216,6 +220,91 @@ rejects(fn()=>$service->savePlan(['id'=>$newPrivate->id,'owner_email'=>'','name'
 $unpaidUser->update(['email'=>'different.owner@example.test']);
 rejects(fn()=>$service->savePlan(['id'=>$newPrivate->id,'owner_email'=>$unpaidUser->email,'name'=>'bad']), 'email cannot transfer an existing exclusive plan');
 check($newPrivate->fresh()->name===$beforeName && $newPrivate->fresh()->owner_user_id===$newUser->id, 'failed email edits preserve plan and ownership');
+// Reuse the same subscription and group. This owner already switched to a standard plan.
+$recipient = User::create(['email'=>'recipient@example.test']);
+$paid = OrderService::createFromRequest($recipient, $custom, 'quarterly');
+settle($paid);
+$private->update(['name'=>'test@example.test专属', 'content'=>'test@example.test 的线路', 'tags'=>['test@example.test','VIP']]);
+$oldState = $user->fresh()->getAttributes();
+$oldOrder = $renewal->fresh()->getAttributes();
+$candidate = function (Plan $plan): bool {
+    $plans = (new App\Http\Controllers\V2\Admin\PlanController())->fetch(new Illuminate\Http\Request())->getData()->data;
+    return collect($plans)->firstWhere('id', $plan->id)->reuse_candidate ?? false;
+};
+check($candidate($private) && !$candidate($newPrivate) && !$candidate($standard), 'admin only offers reuse for an unused exclusive plan');
+$reuse = fn() => $service->reusePlan($private->id, $user->id, 100, 'recipient@example.test');
+rejects(fn() => $service->reusePlan($standard->id, 0, 1, $recipient->email), 'cannot reuse standard plan');
+rejects(fn() => $service->reusePlan($private->id, $user->id, 101, $recipient->email), 'stale group blocked');
+rejects(fn() => $service->reusePlan($private->id, $user->id, 100, $unpaidUser->email), 'requires paid pending order');
+$recipient->update(['banned'=>true]);
+rejects($reuse, 'blocked recipient cannot consume a paid period');
+$recipient->update(['banned'=>false]);
+$paid->update(['plan_id'=>$private->id]);
+rejects($reuse, 'pending order must belong to current custom plan');
+$paid->update(['plan_id'=>$custom->id]);
+$open = Order::create(['user_id'=>$user->id, 'plan_id'=>$private->id, 'period'=>'monthly', 'trade_no'=>'reuse-open', 'status'=>Order::STATUS_PENDING]);
+rejects($reuse, 'unpaid renewal blocks reuse');
+$open->update(['status'=>Order::STATUS_PROCESSING]);
+rejects($reuse, 'processing renewal blocks reuse');
+$open->update(['status'=>Order::STATUS_CANCELLED]);
+$other->update(['group_id'=>100]);
+rejects($reuse, 'unrelated group holder blocks reuse');
+$other->update(['group_id'=>null, 'plan_id'=>$private->id]);
+rejects($reuse, 'other plan holder blocks reuse without group');
+$other->update(['plan_id'=>null]);
+$reused = $reuse();
+check($reused->id === $private->id && $reused->group_id === 100 && $reused->owner_user_id === $recipient->id, 'same plan and group with new owner');
+check(!str_contains(json_encode($reused->only(['name','content','tags'])), 'test@example.test'), 'old address removed from user-visible plan');
+check($user->fresh()->getAttributes() === $oldState && $renewal->fresh()->getAttributes() === $oldOrder, 'switched user and historical orders untouched');
+$recipient->refresh();
+check($recipient->plan_id === $private->id && $recipient->group_id === 100 && !$recipient->custom_pending_order_id && abs($recipient->expired_at - Carbon::now()->addMonths(3)->timestamp)<3, 'new owner gets paid cycle');
+check(ServerService::getAvailableUsers($node)->pluck('id')->all() === [$recipient->id], 'only recipient has node access');
+$reused->update(['name'=>'recipient@example.test专属','content'=>'private text']);
+$historical = (new App\Http\Resources\OrderResource($renewal->fresh()->load('plan')))->toArray(new Illuminate\Http\Request());
+check($historical['plan']['id'] === $private->id && !str_contains(json_encode($historical['plan']), 'recipient@example.test') && !isset($historical['plan']['content']), 'old order hides the current owner and plan details');
+$another = User::create(['email'=>'another@example.test']);
+$anotherOrder = OrderService::createFromRequest($another, $custom, 'monthly');
+settle($anotherOrder);
+$againReuse = fn() => $service->reusePlan($private->id, $recipient->id, 100, $another->email);
+$recipient->update(['u'=>$recipient->transfer_enable, 'banned'=>true]);
+check(!$candidate($private), 'zero active count does not make a valid subscription reusable');
+rejects($againReuse, 'banned or exhausted but unexpired subscription protected');
+$recipient->update(['expired_at'=>null]);
+rejects($againReuse, 'permanent plan protected');
+$recipient->update(['expired_at'=>time()-10, 'banned'=>false]);
+check($candidate($private), 'admin offers reuse after expiry');
+rejects(fn() => $service->reusePlan($private->id, $user->id, 100, $another->email), 'stale owner blocked even when expired');
+$node->update(['show'=>false]);
+rejects($againReuse, 'invalid group causes atomic rollback');
+check($recipient->fresh()->plan_id === $private->id && $recipient->fresh()->group_id === 100 && $another->fresh()->custom_pending_order_id === $anotherOrder->id && $private->fresh()->owner_user_id === $recipient->id, 'rollback restores all bindings');
+$node->update(['show'=>true]);
+$againReuse();
+$recipient->refresh();
+check(!$recipient->plan_id && !$recipient->group_id && !$recipient->transfer_enable && !$recipient->next_reset_at, 'expired subscription and group released');
+rejects(fn() => OrderService::createFromRequest($recipient,$private->fresh(),'monthly'), 'former owner cannot renew');
+check($another->fresh()->plan_id === $private->id && ServerService::getAvailableUsers($node)->pluck('id')->all() === [$another->id], 'second reuse provisions same node');
+$freshRenewal = OrderService::createFromRequest($another->fresh(), $private->fresh(), 'monthly');
+check($freshRenewal->type === Order::TYPE_RENEWAL && $freshRenewal->total_amount === 29900, 'new owner can renew at the original price');
+$freshRenewal->update(['status'=>Order::STATUS_CANCELLED]);
+// A detached record can be reused even after the previous account was deleted.
+$private->update(['owner_user_id'=>null, 'name'=>'removed@example.test专属', 'content'=>'removed@example.test', 'renew'=>false]);
+$another->update(['plan_id'=>null, 'group_id'=>null]);
+$returnOrder = OrderService::createFromRequest($recipient, $custom, 'monthly');
+settle($returnOrder);
+check($candidate($private), 'detached exclusive plan can be reused');
+$detached = $service->reusePlan($private->id, 0, 100, $recipient->email);
+check($detached->owner_user_id === $recipient->id && !$detached->renew && !str_contains($detached->content, '@'), 'deleted account reuse preserves renewal switch and clears old email');
+$recipient->update(['expired_at'=>time()-1]);
+$balanceId = Capsule::table('v2_user_traffic_packages')->insertGetId([
+    'user_id'=>$recipient->id, 'plan_id'=>$standard->id, 'status'=>'active', 'remaining_bytes'=>1024,
+]);
+$lastOrder = OrderService::createFromRequest($another->fresh(), $custom, 'monthly');
+settle($lastOrder);
+$service->reusePlan($private->id, $recipient->id, 100, $another->email);
+check(!$recipient->fresh()->plan_id && $recipient->fresh()->group_id === $standard->group_id
+    && Capsule::table('v2_user_traffic_packages')->where('id',$balanceId)->value('remaining_bytes') === 1024,
+    'expired owner retains independent traffic package access and balance');
+check(Plan::count() === $beforeCount && Capsule::table('v2_server_group')->count() === 3, 'no extra plan or group');
 $migration->down();
 check(!$schema->hasColumn('v2_plan','plan_type') && !$schema->hasColumn('v2_user','custom_pending_order_id'),'migration rollback removes added fields');
 echo "Private plan lifecycle: {$count} assertions passed.\n";

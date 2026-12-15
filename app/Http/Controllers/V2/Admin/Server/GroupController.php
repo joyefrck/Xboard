@@ -4,11 +4,11 @@ namespace App\Http\Controllers\V2\Admin\Server;
 
 use App\Http\Controllers\Controller;
 use App\Models\Plan;
-use App\Models\Server;
 use App\Models\ServerGroup;
-use App\Models\User;
+use App\Models\TrafficPackage;
 use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Facades\DB;
 
 class GroupController extends Controller
 {
@@ -43,24 +43,31 @@ class GroupController extends Controller
         return $this->success($serverGroup->save());
     }
 
-    public function drop(Request $request)
+    public function drop(Request $request): JsonResponse
     {
-        $groupId = $request->input('id');
-
-        $serverGroup = ServerGroup::find($groupId);
-        if (!$serverGroup) {
-            return $this->fail([400202, '组不存在']);
-        }
-        if (Server::whereJsonContains('group_ids', $groupId)->exists()) {
-            return $this->fail([400, '该组已被节点所使用，无法删除']);
+        $id = $request->input('id');
+        if ((!is_int($id) && !is_string($id)) || !filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]])) {
+            return $this->fail([422, '权限组 ID 无效']);
         }
 
-        if (Plan::where('group_id', $groupId)->exists()) {
-            return $this->fail([400, '该组已被订阅所使用，无法删除']);
-        }
-        if (User::where('group_id', $groupId)->exists()) {
-            return $this->fail([400, '该组已被用户所使用，无法删除']);
-        }
-        return $this->success($serverGroup->delete());
+        return DB::transaction(function () use ($id) {
+            $group = ServerGroup::whereKey((int) $id)->lockForUpdate()->first();
+            if (!$group) {
+                return $this->fail([400202, '组不存在']);
+            }
+            if ($group->serverQuery()->exists()) {
+                return $this->fail([400, '该组已被节点所使用，无法删除']);
+            }
+            if (Plan::where('group_id', $group->id)->exists()) {
+                return $this->fail([400, '该组已被订阅所使用，无法删除']);
+            }
+            if (TrafficPackage::where('group_id', $group->id)->exists()) {
+                return $this->fail([400, '该组已被独立流量包使用，无法删除']);
+            }
+            if ($group->users()->exists()) {
+                return $this->fail([400, '该组已被用户所使用，无法删除']);
+            }
+            return $this->success($group->delete());
+        }, 3);
     }
 }

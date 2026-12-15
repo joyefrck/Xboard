@@ -26,16 +26,7 @@ class PrivatePlanService
             $owner = null;
             if ($type === Plan::TYPE_EXCLUSIVE) {
                 if (array_key_exists('owner_email', $params)) {
-                    $email = trim((string) $params['owner_email']);
-                    if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
-                        throw new ApiException('请填写有效的绑定用户邮箱');
-                    }
-                    $matches = User::whereRaw('LOWER(email) = ?', [strtolower($email)])
-                        ->lockForUpdate()->limit(2)->get();
-                    if ($matches->count() !== 1) {
-                        throw new ApiException('未找到唯一对应的用户，请检查绑定邮箱');
-                    }
-                    $owner = $matches->first();
+                    $owner = $this->lockOwner((string) $params['owner_email']);
                     $params['owner_user_id'] = $owner->id;
                 } else {
                     $owner = User::whereKey($params['owner_user_id'] ?? $existing?->owner_user_id)
@@ -53,10 +44,7 @@ class PrivatePlanService
 
             if ($plan->isExclusive()) {
                 if ($owner->custom_pending_order_id || (int) $owner->plan_id !== (int) $plan->id) {
-                    $assignment = $this->assignment($owner, ['plan_id' => $plan->id]);
-                    $owner->update($assignment);
-                    $owner->unsetRelation('plan');
-                    app(TrafficResetService::class)->setInitialResetTime($owner);
+                    $this->deliver($owner, $plan);
                 }
             }
             if ($forceUpdate && !$plan->isCustom()) {
@@ -71,6 +59,90 @@ class PrivatePlanService
         });
     }
 
+    private function lockOwner(string $email): User
+    {
+        $email = trim($email);
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            throw new ApiException('请填写有效的绑定用户邮箱');
+        }
+        $matches = User::whereRaw('LOWER(email) = ?', [strtolower($email)])
+            ->lockForUpdate()->limit(2)->get();
+        if ($matches->count() !== 1) {
+            throw new ApiException('未找到唯一对应的用户，请检查绑定邮箱');
+        }
+        return $matches->first();
+    }
+
+    private function deliver(User $owner, Plan $plan): void
+    {
+        if (!$owner->update($this->assignment($owner, ['plan_id' => $plan->id]))) {
+            throw new ApiException('开通专属套餐失败，请重试');
+        }
+        $owner->unsetRelation('plan');
+        app(TrafficResetService::class)->setInitialResetTime($owner);
+    }
+
+    /** Rebind only through an explicit admin action, never through an ordinary edit. */
+    public function reusePlan(int $id, int $expectedOwnerId, int $expectedGroupId, string $email): Plan
+    {
+        return DB::transaction(function () use ($id, $expectedOwnerId, $expectedGroupId, $email) {
+            $owner = $this->lockOwner($email);
+            $previous = $expectedOwnerId ? User::whereKey($expectedOwnerId)->lockForUpdate()->first() : null;
+            $plan = Plan::whereKey($id)->lockForUpdate()->first();
+            if (!$plan?->isExclusive() || (int) $plan->owner_user_id !== $expectedOwnerId
+                || (int) $plan->group_id !== $expectedGroupId) {
+                throw new ApiException('套餐归属或权限组已变更，请刷新后重试');
+            }
+            if (!$owner->custom_pending_order_id || !Plan::whereKey($owner->plan_id)->lockForUpdate()->first()?->isCustom()) {
+                throw new ApiException('新用户没有待开通的私人定制订单');
+            }
+            if ($owner->banned) {
+                throw new ApiException('新用户已被封禁，无法开通专属套餐');
+            }
+            if (Order::where('plan_id', $id)->whereIn('status', [Order::STATUS_PENDING, Order::STATUS_PROCESSING])
+                ->lockForUpdate()->first(['id'])) {
+                throw new ApiException('该套餐有待支付或开通中的订单，请先处理订单');
+            }
+            if (User::where('plan_id', $id)->where('id', '!=', $expectedOwnerId)->lockForUpdate()->first(['id'])) {
+                throw new ApiException('该套餐仍有其他关联用户，请先核对用户归属');
+            }
+            if ($previous && (int) $previous->plan_id === $id) {
+                if ($previous->expired_at === null || $previous->expired_at > time() || $previous->custom_pending_order_id) {
+                    throw new ApiException('原用户的套餐仍有效，暂不能复用');
+                }
+                if (!$previous->update([
+                    'plan_id' => null, 'group_id' => null, 'transfer_enable' => 0,
+                    'speed_limit' => null, 'device_limit' => null, 'next_reset_at' => null,
+                ])) {
+                    throw new ApiException('解除原用户绑定失败，请重试');
+                }
+                // Preserve any access granted by a separately purchased traffic package.
+                app(TrafficPackageService::class)->syncAccessProfile($previous);
+            }
+
+            // The admin list displays the current owner separately. Keep the reusable name neutral.
+            $oldAddresses = array_filter([$previous?->email]);
+            if (str_contains($plan->name, '@')) {
+                // The original account may have changed its email or been deleted.
+                preg_match_all('/[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}/i', $plan->name, $matches);
+                $oldAddresses = array_unique(array_merge($oldAddresses, $matches[0]));
+                $plan->name = '专属套餐 #' . $id;
+            }
+            if ($oldAddresses) {
+                $plan->content = $plan->content === null ? null : str_ireplace($oldAddresses, '', $plan->content);
+                $plan->tags = $plan->tags === null ? null : array_values(array_filter(
+                    str_ireplace($oldAddresses, '', $plan->tags), fn ($tag) => trim($tag) !== ''
+                ));
+            }
+            if (!$plan->update(['owner_user_id' => $owner->id, 'show' => false, 'sell' => false])) {
+                throw new ApiException('保存专属套餐失败，请重试');
+            }
+            // Rechecks exclusive group, visible nodes and the paid order before committing.
+            $this->deliver($owner, $plan);
+            return $plan;
+        }, 3);
+    }
+
     public function preparePlan(array $params, ?Plan $existing = null): array
     {
         $plan = $existing ? clone $existing : new Plan();
@@ -81,7 +153,7 @@ class PrivatePlanService
             throw new ApiException('已有用户或订单的套餐不能修改套餐类型');
         }
         if ($existing?->isExclusive() && (int) $existing->owner_user_id !== (int) $plan->owner_user_id) {
-            throw new ApiException('专属套餐不能转移给其他用户，请新建套餐');
+            throw new ApiException('如需更换绑定用户，请在用户专属列表点击「复用」');
         }
         if ($plan->isPrivate() && (float) ($plan->prices[Plan::PERIOD_ONETIME] ?? 0) > 0) {
             throw new ApiException('私人定制和专属套餐仅支持周期订阅，不支持一次性流量包');
@@ -169,8 +241,9 @@ class PrivatePlanService
             if (!$plan?->isExclusive()) {
                 throw new ApiException('该用户正在等待定制开通，请选择绑定此用户的专属套餐；换购普通套餐请通过订单完成');
             }
-            $order = Order::find($user->custom_pending_order_id);
+            $order = Order::whereKey($user->custom_pending_order_id)->lockForUpdate()->first();
             if (!$order || (int) $order->user_id !== (int) $user->id
+                || (int) $order->plan_id !== (int) $user->plan_id
                 || (int) $order->status !== Order::STATUS_COMPLETED || !$order->no_proration) {
                 throw new ApiException('待开通订单无效，请检查订单状态');
             }
