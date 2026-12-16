@@ -18,14 +18,16 @@ class MysqlLoggerHandler extends AbstractProcessingHandler
     {
         $record = $record->toArray();
         try {
-            $requestData = request()->all();
+            // Node protocol settings can contain private keys and arbitrary transport headers.
+            $nodeBot = request()->is('api/v1/node-management-bot/*');
+            $requestData = $nodeBot ? [] : request()->all();
             $secrets = array_merge(SensitiveData::secrets($requestData), SensitiveData::secrets($record['context']));
             
             $log = [
                 'title' => SensitiveData::redact($record['message'], $secrets),
                 'level' => $record['level_name'],
                 'host' => $record['extra']['request_host'] ?? request()->getSchemeAndHttpHost(),
-                'uri' => SensitiveData::uri($record['extra']['request_uri'] ?? request()->getRequestUri(), $secrets),
+                'uri' => SensitiveData::uri($nodeBot ? request()->getPathInfo() : ($record['extra']['request_uri'] ?? request()->getRequestUri()), $secrets),
                 'method' => $record['extra']['request_method'] ?? request()->getMethod(),
                 'ip' => request()->getClientIp(),
                 'data' => json_encode(SensitiveData::redact($requestData, $secrets)),

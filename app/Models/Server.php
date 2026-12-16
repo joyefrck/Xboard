@@ -265,6 +265,11 @@ class Server extends Model
         ]
     ];
 
+    public static function protocolConfiguration(string $type): array
+    {
+        return self::PROTOCOL_CONFIGURATIONS[$type] ?? [];
+    }
+
     private function castValueWithConfig($value, array $config)
     {
         if ($value === null && $config['type'] !== 'object') {
