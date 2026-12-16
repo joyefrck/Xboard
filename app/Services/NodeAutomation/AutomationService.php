@@ -30,9 +30,44 @@ class AutomationService
     /** Node hosts that can be automated, keyed by domain, in node management order. */
     public function domains(): Collection
     {
-        return ServerService::sortByDisplayNodeId(Server::all(['id', 'code', 'name', 'host', 'port', 'type', 'group_ids']))
-            ->groupBy(fn ($node) => self::normalizeDomain($node->host))
+        $servers = Server::all(['id', 'code', 'name', 'host', 'port', 'type', 'group_ids']);
+        return self::groupByDomain(ServerService::sortByDisplayNodeId($servers));
+    }
+
+    private static function groupByDomain(Collection $servers): Collection
+    {
+        return $servers->groupBy(fn ($node) => self::normalizeDomain((string) $node->host))
             ->filter(fn ($items, $domain) => self::validDomain($domain));
+    }
+
+    /** Match groupStatus in node-automation.js without fetching probe data or running checks. */
+    public static function dashboardCounts(Collection $servers): array
+    {
+        $counts = ['healthyNoBackup' => 0, 'error' => 0, 'processing' => 0];
+        $domains = self::groupByDomain($servers);
+        if ($domains->isEmpty()) {
+            return $counts;
+        }
+
+        $groups = Group::select(['domain', 'state'])
+            ->whereIn('domain', $domains->keys())
+            ->withExists(['backups as has_standby' => fn ($query) => $query
+                ->where('enabled', true)
+                ->where(fn ($ip) => $ip->whereNull('v2_node_automation_groups.current_ip')
+                    ->orWhereColumn('ip', '<>', 'v2_node_automation_groups.current_ip'))])
+            ->get();
+        foreach ($groups as $group) {
+            $key = match ($group->state) {
+                'healthy' => $group->has_standby ? null : 'healthyNoBackup',
+                'suspect', 'no_backup', 'probe_error', 'config_error', 'dns_conflict' => 'error',
+                'switching', 'propagating', 'dns_unknown' => 'processing',
+                default => null,
+            };
+            if ($key !== null) {
+                $counts[$key]++;
+            }
+        }
+        return $counts;
     }
 
     /**

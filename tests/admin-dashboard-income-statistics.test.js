@@ -19,40 +19,24 @@ function extractBetween(source, startMarker, endMarker) {
   return source.slice(start, end);
 }
 
-function assertOrderIncomeUsesPaidAt(source, variableName) {
-  const variableIndex = source.indexOf(`$${variableName} = Order::where(`);
-  assert.notEqual(variableIndex, -1, `${variableName} income query exists`);
-
-  const query = source.slice(variableIndex, source.indexOf('->sum(', variableIndex));
-  assert.match(query, /Order::where\('paid_at',\s*'>='/, `${variableName} starts from paid_at`);
-  assert.match(query, /->where\('paid_at',\s*'<'/, `${variableName} ends before paid_at boundary`);
-  assert.doesNotMatch(query, /Order::where\('created_at'/, `${variableName} does not start from created_at`);
-}
-
-test('admin realtime income statistics use paid_at instead of order creation time', () => {
+test('all realtime income periods read live and archived payments by paid_at', () => {
   const controller = readRepoFile('app/Http/Controllers/V2/Admin/StatController.php');
+  const service = readRepoFile('app/Services/PaymentStatistics.php');
+  const payments = extractBetween(service, 'public static function payments(', 'public static function total(');
+  assert.equal(payments.match(/where\('paid_at', '>=', \$startAt\)/g)?.length, 2);
+  assert.equal(payments.match(/where\('paid_at', '<', \$endAt\)/g)?.length, 2);
+  assert.match(payments, /unionAll\(\$archive\)/);
+  assert.doesNotMatch(payments, /created_at/);
 
-  const getOverride = extractBetween(controller, 'public function getOverride', 'public function getOrder');
-  const getStats = extractBetween(controller, 'public function getStats', 'public function getTrafficRank');
-
-  for (const fieldName of ['month_income', 'day_income', 'last_month_income']) {
-    const fieldIndex = getOverride.indexOf(`'${fieldName}' => Order::where(`);
-    assert.notEqual(fieldIndex, -1, `${fieldName} query exists`);
-
-    const query = getOverride.slice(fieldIndex, getOverride.indexOf('->sum(', fieldIndex));
-    assert.match(query, /Order::where\('paid_at',\s*'>='/, `${fieldName} starts from paid_at`);
-    assert.match(query, /->where\('paid_at',\s*'<'/, `${fieldName} ends before paid_at boundary`);
-    assert.doesNotMatch(query, /Order::where\('created_at'/, `${fieldName} does not start from created_at`);
+  const override = extractBetween(controller, 'public function getOverride', 'public function getOrder');
+  for (const field of ['month_income', 'day_income', 'last_month_income']) {
+    assert.ok(override.includes(`'${field}' => PaymentStatistics::total(`));
   }
-
-  for (const variableName of [
-    'todayIncome',
-    'yesterdayIncome',
-    'currentMonthIncome',
-    'lastMonthIncome',
-    'twoMonthsAgoIncome',
-  ]) {
-    assertOrderIncomeUsesPaidAt(getStats, variableName);
+  assert.match(controller, /PaymentStatistics::payments\(\$monthStart, \$now, withFirstPayment: true\)/);
+  const stats = extractBetween(controller, 'public function getStats', 'public function getTrafficRank');
+  assert.match(stats, /incomeBreakdown\(\$currentMonthStart, \$todayStart, time\(\)\)/);
+  for (const variable of ['yesterdayIncome', 'lastMonthIncome', 'twoMonthsAgoIncome']) {
+    assert.ok(stats.includes(`$${variable} = PaymentStatistics::total(`));
   }
 });
 
@@ -62,4 +46,47 @@ test('non-income dashboard creation metrics keep using created_at', () => {
   assert.match(controller, /'month_register_total'\s*=>\s*User::where\('created_at'/);
   assert.match(controller, /\$currentMonthNewUsers\s*=\s*User::where\('created_at'/);
   assert.match(controller, /\$lastMonthNewUsers\s*=\s*User::where\('created_at'/);
+});
+
+test('payment history splits both totals, including same-second payments and month boundaries', () => {
+  const result = require('node:child_process').spawnSync('php', ['tests/admin-dashboard-breakdown.php'], {
+    cwd: repoRoot, encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('both income cards format first and repeat amounts, including zero', () => {
+  const source = readRepoFile('public/assets/admin/assets/index.js');
+  assert.match(extractBetween(source, 'function nt({details', 'function Xm('), /e\.jsx\(IncomeAmount,\{value:n,details\}\)/);
+  const jsx = (type, props) => props.children;
+  const details = require('node:vm').runInNewContext(
+    extractBetween(source, 'function Qs(', 'function lt(') +
+    extractBetween(source, 'function incomeDetails(', 'function nt(') + 'incomeDetails',
+    { e: { jsx, jsxs: jsx } },
+  );
+  const translate = key => key.split('.').pop();
+  for (const period of ['today', 'currentMonth']) {
+    assert.ok(source.includes(`value:Qs(l.${period}Income),details:incomeDetails(t,l.${period}NewIncome,l.${period}RepeatIncome)`));
+  }
+  assert.equal(details(translate, 0, 12345).flat(Infinity).join(''), '｜newIncome¥0.00repeatIncome¥123.45');
+  assert.equal(details(translate, undefined, undefined), null);
+});
+
+test('income details place each amount next to its label in two rows', () => {
+  const source = readRepoFile('public/assets/admin/assets/index.js');
+  const jsx = (type, props) => props;
+  const details = require('node:vm').runInNewContext(
+    extractBetween(source, 'function Qs(', 'function lt(') +
+    extractBetween(source, 'function incomeDetails(', 'function nt(') + 'incomeDetails',
+    { e: { jsx, jsxs: jsx } },
+  );
+  const [divider, rows] = details(key => key.split('.').pop(), 7350000, 5180000).children;
+  assert.equal(divider.children, '｜');
+  assert.equal(rows.style.gridTemplateColumns, 'max-content max-content');
+  assert.equal(rows.children.length, 2);
+  const [first, repeat] = rows.children;
+  assert.equal(first.children[0].children, 'newIncome');
+  assert.equal(first.children[1].children, '¥73500.00');
+  assert.equal(repeat.children[0].children, 'repeatIncome');
+  assert.equal(repeat.children[1].children, '¥51800.00');
 });

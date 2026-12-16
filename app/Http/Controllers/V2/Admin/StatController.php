@@ -11,6 +11,9 @@ use App\Models\StatServer;
 use App\Models\StatUser;
 use App\Models\Ticket;
 use App\Models\User;
+use App\Services\DashboardCache;
+use App\Services\NodeAutomation\AutomationService;
+use App\Services\PaymentStatistics;
 use App\Services\StatisticalService;
 use App\Services\UserService;
 use Illuminate\Http\Request;
@@ -54,10 +57,7 @@ class StatController extends Controller
 
         return [
             'data' => [
-                'month_income' => Order::where('paid_at', '>=', strtotime(date('Y-m-1')))
-                    ->where('paid_at', '<', time())
-                    ->whereNotIn('status', [0, 2])
-                    ->sum('total_amount'),
+                'month_income' => PaymentStatistics::total($monthStart, time()),
                 'month_register_total' => User::where('created_at', '>=', strtotime(date('Y-m-1')))
                     ->where('created_at', '<', time())
                     ->count(),
@@ -68,14 +68,8 @@ class StatController extends Controller
                     ->whereNotIn('status', [0, 2])
                     ->where('commission_balance', '>', 0)
                     ->count(),
-                'day_income' => Order::where('paid_at', '>=', strtotime(date('Y-m-d')))
-                    ->where('paid_at', '<', time())
-                    ->whereNotIn('status', [0, 2])
-                    ->sum('total_amount'),
-                'last_month_income' => Order::where('paid_at', '>=', strtotime('-1 month', strtotime(date('Y-m-1'))))
-                    ->where('paid_at', '<', strtotime(date('Y-m-1')))
-                    ->whereNotIn('status', [0, 2])
-                    ->sum('total_amount'),
+                'day_income' => PaymentStatistics::total($todayStart, time()),
+                'last_month_income' => PaymentStatistics::total(strtotime('-1 month', $monthStart), $monthStart),
                 'commission_month_payout' => CommissionLog::where('created_at', '>=', strtotime(date('Y-m-1')))
                     ->where('created_at', '<', time())
                     ->sum('get_amount'),
@@ -280,29 +274,82 @@ class StatController extends Controller
         ];
     }
 
+    private function incomeBreakdown(int $monthStart, int $todayStart, int $now): array
+    {
+        $rows = PaymentStatistics::payments($monthStart, $now, withFirstPayment: true)
+            ->selectRaw('CASE WHEN paid_at >= ? THEN 1 ELSE 0 END AS is_today', [$todayStart])
+            ->selectRaw('SUM(total_amount) AS total, SUM(CASE WHEN is_first = 1 THEN total_amount ELSE 0 END) AS first_total')
+            ->groupBy('is_today')
+            ->get();
+
+        $today = $rows->firstWhere('is_today', 1);
+        $dayTotal = (int) ($today->total ?? 0);
+        $dayNew = (int) ($today->first_total ?? 0);
+        $monthTotal = (int) $rows->sum('total');
+        $monthNew = (int) $rows->sum('first_total');
+
+        return [
+            'todayIncome' => $dayTotal,
+            'todayNewIncome' => $dayNew,
+            'todayRepeatIncome' => $dayTotal - $dayNew,
+            'currentMonthIncome' => $monthTotal,
+            'currentMonthNewIncome' => $monthNew,
+            'currentMonthRepeatIncome' => $monthTotal - $monthNew,
+        ];
+    }
+
     /**
      * Get comprehensive statistics data including income, users, and growth rates
      */
     public function getStats()
     {
-        $currentMonthStart = strtotime(date('Y-m-01'));
-        $lastMonthStart = strtotime('-1 month', $currentMonthStart);
-        $twoMonthsAgoStart = strtotime('-2 month', $currentMonthStart);
+        $todayStart = now()->startOfDay()->timestamp;
+        return DashboardCache::remember('stats', (string) $todayStart, fn () => $this->dashboardStats($todayStart));
+    }
 
-        // Today's start timestamp
-        $todayStart = strtotime('today');
+    /** Only closed periods are reused across polls. Late corrections appear within five minutes. */
+    private function comparisonStats(int $todayStart, int $currentMonthStart): array
+    {
         $yesterdayStart = strtotime('-1 day', $todayStart);
+        $lastMonthStart = strtotime('-1 month', $currentMonthStart);
+        $twoMonthsAgoStart = strtotime('-2 months', $currentMonthStart);
+        $yesterdayIncome = PaymentStatistics::total($yesterdayStart, $todayStart);
+        $lastMonthIncome = PaymentStatistics::total($lastMonthStart, $currentMonthStart);
+        $twoMonthsAgoIncome = PaymentStatistics::total($twoMonthsAgoStart, $lastMonthStart);
+        $lastMonthCommissionPayout = CommissionLog::where('created_at', '>=', $lastMonthStart)
+            ->where('created_at', '<', $currentMonthStart)
+            ->sum('get_amount');
+        $twoMonthsAgoCommission = CommissionLog::where('created_at', '>=', $twoMonthsAgoStart)
+            ->where('created_at', '<', $lastMonthStart)
+            ->sum('get_amount');
+        $lastMonthNewUsers = User::where('created_at', '>=', $lastMonthStart)
+            ->where('created_at', '<', $currentMonthStart)
+            ->count();
 
-        // 获取在线节点数
-        $onlineNodes = Server::all()->filter(function ($server) {
-            return !!$server->is_online;
-        })->count();
+        return compact('yesterdayIncome', 'lastMonthIncome', 'twoMonthsAgoIncome',
+            'lastMonthCommissionPayout', 'twoMonthsAgoCommission', 'lastMonthNewUsers');
+    }
+
+    private function dashboardStats(int $todayStart): array
+    {
+        $currentMonthStart = strtotime(date('Y-m-01', $todayStart));
+        $comparison = DashboardCache::remember('comparisons', (string) $todayStart,
+            fn () => $this->comparisonStats($todayStart, $currentMonthStart), 300);
+        $yesterdayIncome = $comparison['yesterdayIncome'];
+        $lastMonthIncome = $comparison['lastMonthIncome'];
+        $twoMonthsAgoIncome = $comparison['twoMonthsAgoIncome'];
+        $lastMonthCommissionPayout = $comparison['lastMonthCommissionPayout'];
+        $twoMonthsAgoCommission = $comparison['twoMonthsAgoCommission'];
+        $lastMonthNewUsers = $comparison['lastMonthNewUsers'];
+
+        $servers = Server::all(['id', 'parent_id', 'type', 'host']);
+        $onlineNodes = $servers->filter(fn ($server) => $server->is_online)->count();
 
         // 获取在线设备数和在线用户数
-        $onlineDevices = User::where('t', '>=', time() - 600)
-            ->sum('online_count');
-        $onlineUsers = User::where('t', '>=', time() - 600)
-            ->count();
+        $online = User::where('t', '>=', time() - 600)
+            ->selectRaw('COUNT(*) AS users, SUM(online_count) AS devices')->first();
+        $onlineDevices = $online->devices ?? 0;
+        $onlineUsers = (int) $online->users;
 
         // 获取今日流量统计
         $todayTraffic = StatServer::where('record_at', '>=', $todayStart)
@@ -320,34 +367,9 @@ class StatController extends Controller
         $totalTraffic = StatServer::selectRaw('SUM(u) as upload, SUM(d) as download, SUM(u + d) as total')
             ->first();
 
-        // Today's paid income
-        $todayIncome = Order::where('paid_at', '>=', $todayStart)
-            ->where('paid_at', '<', time())
-            ->whereNotIn('status', [0, 2])
-            ->sum('total_amount');
-
-        // Yesterday's paid income for day growth calculation
-        $yesterdayIncome = Order::where('paid_at', '>=', $yesterdayStart)
-            ->where('paid_at', '<', $todayStart)
-            ->whereNotIn('status', [0, 2])
-            ->sum('total_amount');
-
-        // Current month paid income
-        $currentMonthIncome = Order::where('paid_at', '>=', $currentMonthStart)
-            ->where('paid_at', '<', time())
-            ->whereNotIn('status', [0, 2])
-            ->sum('total_amount');
-
-        // Last month paid income
-        $lastMonthIncome = Order::where('paid_at', '>=', $lastMonthStart)
-            ->where('paid_at', '<', $currentMonthStart)
-            ->whereNotIn('status', [0, 2])
-            ->sum('total_amount');
-
-        // Last month commission payout
-        $lastMonthCommissionPayout = CommissionLog::where('created_at', '>=', $lastMonthStart)
-            ->where('created_at', '<', $currentMonthStart)
-            ->sum('get_amount');
+        $income = $this->incomeBreakdown($currentMonthStart, $todayStart, time());
+        $todayIncome = $income['todayIncome'];
+        $currentMonthIncome = $income['currentMonthIncome'];
 
         // Current month commission payout
         $currentMonthCommissionPayout = CommissionLog::where('created_at', '>=', $currentMonthStart)
@@ -365,22 +387,6 @@ class StatController extends Controller
         // Keep the API field compatible; count currently usable plan/package access.
         $activeUsers = app(UserService::class)->getAvailableUsersQuery()->count();
 
-        // Previous paid income for growth calculation
-        $twoMonthsAgoIncome = Order::where('paid_at', '>=', $twoMonthsAgoStart)
-            ->where('paid_at', '<', $lastMonthStart)
-            ->whereNotIn('status', [0, 2])
-            ->sum('total_amount');
-
-        // Previous month commission for growth calculation
-        $twoMonthsAgoCommission = CommissionLog::where('created_at', '>=', $twoMonthsAgoStart)
-            ->where('created_at', '<', $lastMonthStart)
-            ->sum('get_amount');
-
-        // Previous month users for growth calculation
-        $lastMonthNewUsers = User::where('created_at', '>=', $lastMonthStart)
-            ->where('created_at', '<', $currentMonthStart)
-            ->count();
-
         // Calculate growth rates
         $monthIncomeGrowth = $lastMonthIncome > 0 ? round(($currentMonthIncome - $lastMonthIncome) / $lastMonthIncome * 100, 1) : 0;
         $lastMonthIncomeGrowth = $twoMonthsAgoIncome > 0 ? round(($lastMonthIncome - $twoMonthsAgoIncome) / $twoMonthsAgoIncome * 100, 1) : 0;
@@ -390,6 +396,9 @@ class StatController extends Controller
 
         // 获取待处理工单和佣金数据
         $ticketPendingTotal = Ticket::awaitingAdminReply()->count();
+        $ticketTodayTotal = Ticket::where('created_at', '>=', $todayStart)
+            ->where('created_at', '<', strtotime('+1 day', $todayStart))
+            ->count();
         $commissionPendingTotal = Order::where('commission_status', 0)
             ->where('invite_user_id', '!=', NULL)
             ->whereIn('status', [Order::STATUS_COMPLETED])
@@ -399,9 +408,8 @@ class StatController extends Controller
         return [
             'data' => [
                 // 收入相关
-                'todayIncome' => $todayIncome,
+                ...$income,
                 'dayIncomeGrowth' => $dayIncomeGrowth,
-                'currentMonthIncome' => $currentMonthIncome,
                 'lastMonthIncome' => $lastMonthIncome,
                 'monthIncomeGrowth' => $monthIncomeGrowth,
                 'lastMonthIncomeGrowth' => $lastMonthIncomeGrowth,
@@ -422,9 +430,11 @@ class StatController extends Controller
 
                 // 工单相关
                 'ticketPendingTotal' => $ticketPendingTotal,
+                'ticketTodayTotal' => $ticketTodayTotal,
 
                 // 节点相关
                 'onlineNodes' => $onlineNodes,
+                'nodeAutomation' => AutomationService::dashboardCounts($servers),
 
                 // 流量统计
                 'todayTraffic' => [
@@ -461,64 +471,30 @@ class StatController extends Controller
         ]);
 
         $type = $request->input('type');
-        $startDate = $request->input('start_time', strtotime('-7 days'));
-        $endDate = $request->input('end_time', time());
-        $previousStartDate = $startDate - ($endDate - $startDate);
-        $previousEndDate = $startDate;
+        $startDate = (int) ($request->input('start_time') ?? strtotime('-7 days'));
+        $endDate = (int) ($request->input('end_time') ?? time());
+        $range = "$startDate:$endDate";
+        $slot = crc32($range) % 32;
+        [$currentData, $previousData] = DashboardCache::remember("rank:$type:$slot", $range,
+            fn () => $this->trafficTotals($type, $startDate, $endDate));
 
-        if ($type === 'node') {
-            // Get node traffic data
-            $currentData = StatServer::selectRaw('server_id as id, SUM(u + d) as value')
-                ->where('record_at', '>=', $startDate)
-                ->where('record_at', '<=', $endDate)
-                ->groupBy('server_id')
-                ->orderBy('value', 'DESC')
-                ->limit(10)
-                ->get();
-
-            // Get previous period data for comparison
-            $previousData = StatServer::selectRaw('server_id as id, SUM(u + d) as value')
-                ->where('record_at', '>=', $previousStartDate)
-                ->where('record_at', '<', $previousEndDate)
-                ->whereIn('server_id', $currentData->pluck('id'))
-                ->groupBy('server_id')
-                ->get()
-                ->keyBy('id');
-
-        } else {
-            // Get user traffic data
-            $currentData = StatUser::selectRaw('user_id as id, SUM(u + d) as value')
-                ->where('record_at', '>=', $startDate)
-                ->where('record_at', '<=', $endDate)
-                ->groupBy('user_id')
-                ->orderBy('value', 'DESC')
-                ->limit(10)
-                ->get();
-
-            // Get previous period data for comparison
-            $previousData = StatUser::selectRaw('user_id as id, SUM(u + d) as value')
-                ->where('record_at', '>=', $previousStartDate)
-                ->where('record_at', '<', $previousEndDate)
-                ->whereIn('user_id', $currentData->pluck('id'))
-                ->groupBy('user_id')
-                ->get()
-                ->keyBy('id');
-        }
-
+        // Keep user emails out of shared cache, and resolve renames/deletions on every request.
+        $ids = array_keys($currentData);
+        $names = $type === 'node'
+            ? Server::whereIn('id', $ids)->pluck('name', 'id')
+            : User::whereIn('id', $ids)->pluck('email', 'id');
         $result = [];
-        foreach ($currentData as $data) {
-            $previousValue = isset($previousData[$data->id]) ? $previousData[$data->id]->value : 0;
-            $change = $previousValue > 0 ? round(($data->value - $previousValue) / $previousValue * 100, 1) : 0;
+        foreach ($currentData as $id => $value) {
+            $previousValue = $previousData[$id] ?? 0;
+            $change = $previousValue > 0 ? round(($value - $previousValue) / $previousValue * 100, 1) : 0;
 
-            $name = $type === 'node'
-                ? optional(Server::find($data->id))->name ?? "Node {$data->id}"
-                : optional(User::find($data->id))->email ?? "User {$data->id}";
+            $name = $names->get($id) ?? ($type === 'node' ? "Node {$id}" : "User {$id}");
 
             $result[] = [
-                'id' => (string) $data->id,
+                'id' => (string) $id,
                 'name' => $name,
-                'value' => $data->value, // Convert to GB
-                'previousValue' => $previousValue, // Convert to GB
+                'value' => $value,
+                'previousValue' => $previousValue,
                 'change' => $change,
                 'timestamp' => date('c', $endDate)
             ];
@@ -528,5 +504,24 @@ class StatController extends Controller
             'timestamp' => date('c'),
             'data' => $result
         ];
+    }
+
+    private function trafficTotals(string $type, int $start, int $end): array
+    {
+        [$model, $column] = $type === 'node'
+            ? [StatServer::class, 'server_id']
+            : [StatUser::class, 'user_id'];
+        $totals = $model::query()->toBase()
+            ->selectRaw("$column AS id, SUM(u + d) AS value")
+            ->groupBy($column);
+        $current = (clone $totals)->whereBetween('record_at', [$start, $end])
+            ->orderByDesc('value')->orderBy($column)
+            ->limit(10)->pluck('value', 'id')->all();
+        $previous = $current ? $totals->where('record_at', '>=', $start - ($end - $start))
+            ->where('record_at', '<', $start)
+            ->whereIn($column, array_keys($current))
+            ->pluck('value', 'id')->all() : [];
+
+        return [$current, $previous];
     }
 }

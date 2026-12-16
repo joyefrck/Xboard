@@ -14,16 +14,37 @@
       secure_path: "{{ $secure_path }}",
     };
   </script>
-  <link rel="modulepreload" crossorigin href="/assets/admin/assets/vendor.js?v=admin-b1553ff4a3fccc7e168d" />
-  <link rel="stylesheet" crossorigin href="/assets/admin/assets/index.css?v=admin-b1553ff4a3fccc7e168d" />
-  <link rel="stylesheet" crossorigin href="/assets/admin/assets/user-blacklist.css?v=admin-b1553ff4a3fccc7e168d" />
-  <link rel="stylesheet" crossorigin href="/assets/admin/assets/node-automation.css?v=admin-b1553ff4a3fccc7e168d" />
-  <link rel="stylesheet" crossorigin href="/assets/admin/assets/vendor.css?v=admin-b1553ff4a3fccc7e168d">
-  <script defer src="/assets/admin/locales/en-US.js?v=admin-b1553ff4a3fccc7e168d"></script>
-  <script defer src="/assets/admin/locales/zh-CN.js?v=admin-b1553ff4a3fccc7e168d"></script>
-  <script defer src="/assets/admin/locales/ko-KR.js?v=admin-b1553ff4a3fccc7e168d"></script>
-  <script type="module" crossorigin src="/assets/admin/assets/index.js?v=admin-b1553ff4a3fccc7e168d"></script>
+  <link rel="modulepreload" crossorigin href="/assets/admin/assets/vendor.js?v=admin-1370cd223680a1be63d5" />
+  <link rel="stylesheet" crossorigin href="/assets/admin/assets/index.css?v=admin-1370cd223680a1be63d5" />
+  <link rel="stylesheet" crossorigin href="/assets/admin/assets/user-blacklist.css?v=admin-1370cd223680a1be63d5" />
+  <link rel="stylesheet" crossorigin href="/assets/admin/assets/node-automation.css?v=admin-1370cd223680a1be63d5" />
+  <link rel="stylesheet" crossorigin href="/assets/admin/assets/vendor.css?v=admin-1370cd223680a1be63d5">
+  <script defer src="/assets/admin/locales/en-US.js?v=admin-1370cd223680a1be63d5"></script>
+  <script defer src="/assets/admin/locales/zh-CN.js?v=admin-1370cd223680a1be63d5"></script>
+  <script defer src="/assets/admin/locales/ko-KR.js?v=admin-1370cd223680a1be63d5"></script>
+  <script type="module" crossorigin src="/assets/admin/assets/index.js?v=admin-1370cd223680a1be63d5"></script>
   <style>
+    .dashboard-node-primary, .dashboard-node-secondary {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 0 .5rem;
+      font-variant-numeric: tabular-nums;
+    }
+    .dashboard-node-primary > span { font-size: .875rem; line-height: 1.25rem; font-weight: 500; }
+    .dashboard-node-secondary { column-gap: 1rem; }
+    .dashboard-node-secondary > span { white-space: nowrap; }
+    .dashboard-no-backup { color: #92400e; }
+    .dashboard-node-error { color: #c2410c; }
+    .dashboard-node-processing { color: #4338ca; }
+    .dark .dashboard-no-backup { color: #fcd34d; }
+    .dark .dashboard-node-error { color: #fdba74; }
+    .dark .dashboard-node-processing { color: #a5b4fc; }
+    /* Fit both income rows inside the original card on narrow screens. */
+    .xboard-income-card:has([data-income-stacked]) > :first-child { padding-top: .5rem; }
+    .xboard-income-card:has([data-income-stacked]) > :last-child { padding-bottom: .5rem; }
+    [data-income-stacked] { flex-direction: column; align-items: flex-start !important; }
+    [data-income-stacked] > :last-child > [aria-hidden] { display: none; }
     .xboard-app-downloads-entry {
       position: fixed;
       right: 18px;

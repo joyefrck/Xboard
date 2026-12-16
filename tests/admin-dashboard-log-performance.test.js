@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const { spawnSync } = require('node:child_process');
 
 const repoRoot = path.resolve(__dirname, '..');
 const read = (relativePath) => fs.readFileSync(path.join(repoRoot, relativePath), 'utf8');
@@ -36,14 +37,10 @@ test('admin horizon failed jobs uses repository pagination and trims heavy paylo
   assert.match(controller, /'exception'\s*=>\s*\$this->truncateText\(\$job->exception \?\? null\)/);
 });
 
-test('admin system status caches log statistics and aggregates by level once', () => {
-  const controller = read('app/Http/Controllers/V2/Admin/SystemController.php');
+test('dashboard uses indexed log levels, incremental counting and shared snapshots', () => {
   const migration = read('database/migrations/2026_07_04_000001_add_level_index_to_v2_log_table.php');
-
-  assert.match(controller, /Cache::remember\('admin:system:log_statistics', 30,/);
-  assert.match(controller, /->select\('level', DB::raw\('COUNT\(\*\) as aggregate'\)\)/);
-  assert.match(controller, /->groupBy\('level'\)/);
-  assert.doesNotMatch(controller, /LogModel::where\('level', 'INFO'\)->count\(\)/);
-  assert.doesNotMatch(controller, /LogModel::where\('level', 'ERROR'\)->count\(\)/);
   assert.match(migration, /\$table->index\('level', 'v2_log_level_index'\)/);
+  const run = spawnSync('php', ['tests/admin-dashboard-performance.php'], { cwd: repoRoot, encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.match(run.stdout, /dashboard performance: \d+ checks passed/);
 });

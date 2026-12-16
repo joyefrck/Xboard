@@ -4,6 +4,7 @@ namespace App\Http\Controllers\V2\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\Log as LogModel;
+use App\Services\DashboardLogStatistics;
 use App\Utils\CacheKey;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -41,33 +42,7 @@ class SystemController extends Controller
      */
     protected function getLogStatistics(): array
     {
-        return Cache::remember('admin:system:log_statistics', 30, function () {
-            $statistics = [
-                'info' => 0,
-                'warning' => 0,
-                'error' => 0,
-                'total' => 0
-            ];
-
-            if (!class_exists(LogModel::class)) {
-                return $statistics;
-            }
-
-            $counts = LogModel::query()
-                ->select('level', DB::raw('COUNT(*) as aggregate'))
-                ->groupBy('level')
-                ->pluck('aggregate', 'level');
-
-            foreach ($counts as $level => $count) {
-                $normalizedLevel = strtolower((string) $level);
-                if (array_key_exists($normalizedLevel, $statistics)) {
-                    $statistics[$normalizedLevel] = (int) $count;
-                }
-                $statistics['total'] += (int) $count;
-            }
-
-            return $statistics;
-        });
+        return DashboardLogStatistics::get();
     }
 
     public function getQueueWorkload(WorkloadRepository $workload)
@@ -297,6 +272,9 @@ class SystemController extends Controller
 
                 $batchDeleted = LogModel::whereIn('id', $idsToDelete)->delete();
                 $deletedCount += $batchDeleted;
+                if ($batchDeleted > 0) {
+                    DashboardLogStatistics::invalidate();
+                }
 
                 // 避免长时间占用数据库连接
                 if ($deletedCount < $limit && $deletedCount < $totalCount) {
