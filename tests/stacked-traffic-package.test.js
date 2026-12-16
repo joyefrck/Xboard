@@ -233,9 +233,10 @@ test('availability and subscription display account for traffic packages separat
   assert.doesNotMatch(trafficPackageService, /function getTrafficSummary\(User \$user\): array[\s\S]{0,160}\$planTransferEnable\s*=\s*\(int\) \(\$user->transfer_enable \?\? 0\);/);
 
   const serverService = read('app/Services/ServerService.php');
-  assert.match(serverService, /leftJoin\('v2_user_traffic_packages as traffic_packages'/);
-  assert.match(serverService, /COALESCE\(SUM\(traffic_packages.remaining_bytes\), 0\)/);
-  assert.match(serverService, /orHavingRaw\('COALESCE\(SUM\(traffic_packages.remaining_bytes\), 0\) > 0'\)/);
+  assert.match(serverService, /table\('v2_user_traffic_packages'\)/);
+  assert.match(serverService, /whereColumn\('user_id', 'v2_user.id'\)/);
+  assert.match(serverService, /COALESCE\(SUM\(remaining_bytes\), 0\)/);
+  assert.match(serverService, /orWhereExists\(self::activePackages\(\)/);
 
   const customerService = read('app/Http/Controllers/V1/Guest/CustomerServiceController.php');
   assert.match(customerService, /getTrafficSummary\(\$user\)/);

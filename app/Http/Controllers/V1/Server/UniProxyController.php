@@ -37,16 +37,13 @@ class UniProxyController extends Controller
         $nodeType = $node->type;
         $nodeId = $node->id;
         Cache::put(CacheKey::get('SERVER_' . strtoupper($nodeType) . '_LAST_CHECK_AT', $nodeId), time(), 3600);
-        $users = ServerService::getAvailableUsers($node);
-
-        $response['users'] = $users;
-
-        $eTag = sha1(json_encode($response));
+        $json = json_encode(['users' => ServerService::nodeUserRows($node)], JSON_THROW_ON_ERROR);
+        $eTag = sha1($json);
         if (strpos($request->header('If-None-Match', ''), $eTag) !== false) {
             return response(null, 304);
         }
 
-        return response($response)->header('ETag', "\"{$eTag}\"");
+        return response($json, 200, ['Content-Type' => 'application/json', 'ETag' => '"' . $eTag . '"']);
     }
 
     // 后端提交数据
@@ -212,8 +209,7 @@ class UniProxyController extends Controller
     public function alivelist(Request $request): JsonResponse
     {
         $node = $this->getNodeInfo($request);
-        $deviceLimitUsers = ServerService::getAvailableUsers($node)
-            ->where('device_limit', '>', 0);
+        $deviceLimitUsers = ServerService::deviceLimitedUsers($node);
         $alive = $this->userOnlineService->getAliveList($deviceLimitUsers);
         return response()->json(['alive' => (object) $alive]);
     }

@@ -22,6 +22,9 @@ class StatUserJob implements ShouldQueue
     protected string $protocol;
     protected string $recordType;
 
+    private const BATCH_SIZE = 100;
+    private array $pendingRows = [];
+
     public $tries = 3;
     public $timeout = 120;
     public $maxExceptions = 3;
@@ -56,14 +59,41 @@ class StatUserJob implements ShouldQueue
         ksort($this->data, SORT_NUMERIC);
 
         DB::transaction(function () use ($recordAt) {
-            foreach ($this->data as $uid => $v) {
+            // Lock only existing accounts, in primary-key order. Hold these shared locks
+            // through the increments so account deletion cannot leave orphan statistics.
+            foreach (array_chunk($this->data, self::BATCH_SIZE, true) as $chunk) {
+                // Canonicalize numeric keys before SQL matching (e.g. a zero-padded ID).
+                $reports = [];
+                foreach ($chunk as $uid => $traffic) {
+                    if (ctype_digit((string) $uid)) {
+                        $reports[(int) $uid][] = $traffic;
+                    }
+                }
+                $ids = User::query()->whereIn('id', array_keys($reports))
+                    ->orderBy('id')->sharedLock()->toBase()->pluck('id');
                 try {
-                    // Share the account-deletion lock so a delayed report cannot recreate orphan stats.
-                    if (!User::whereKey($uid)->sharedLock()->first(['id'])) continue;
-                    $this->processUserStat($uid, $v, $recordAt);
+                    foreach ($ids as $uid) {
+                        foreach ($reports[$uid] as $traffic) {
+                            $this->processUserStat($uid, $traffic, $recordAt);
+                        }
+                    }
+                    if ($this->pendingRows) {
+                        StatUser::upsert(
+                            $this->pendingRows,
+                            ['user_id', 'server_rate', 'record_at', 'record_type'],
+                            [
+                                'u' => DB::raw('u + VALUES(u)'),
+                                'd' => DB::raw('d + VALUES(d)'),
+                                'updated_at' => time(),
+                            ]
+                        );
+                    }
                 } catch (\Exception $e) {
-                    Log::error('StatUserJob failed for user ' . $uid . ': ' . $e->getMessage());
+                    Log::error('StatUserJob batch failed: ' . $e->getMessage());
                     throw $e;
+                } finally {
+                    // A retry of the outer transaction must rebuild the batch from scratch.
+                    $this->pendingRows = [];
                 }
             }
         }, 3);
@@ -114,24 +144,16 @@ class StatUserJob implements ShouldQueue
 
     protected function processUserStatForOtherDatabases(int $uid, array $v, int $recordAt): void
     {
-        StatUser::upsert(
-            [
-                'user_id' => $uid,
-                'server_rate' => $this->server['rate'],
-                'record_at' => $recordAt,
-                'record_type' => $this->recordType,
-                'u' => ($v[0] * $this->server['rate']),
-                'd' => ($v[1] * $this->server['rate']),
-                'created_at' => time(),
-                'updated_at' => time(),
-            ],
-            ['user_id', 'server_rate', 'record_at', 'record_type'],
-            [
-                'u' => DB::raw("u + VALUES(u)"),
-                'd' => DB::raw("d + VALUES(d)"),
-                'updated_at' => time(),
-            ]
-        );
+        $this->pendingRows[] = [
+            'user_id' => $uid,
+            'server_rate' => $this->server['rate'],
+            'record_at' => $recordAt,
+            'record_type' => $this->recordType,
+            'u' => $v[0] * $this->server['rate'],
+            'd' => $v[1] * $this->server['rate'],
+            'created_at' => time(),
+            'updated_at' => time(),
+        ];
     }
 
     /**

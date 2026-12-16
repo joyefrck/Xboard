@@ -9,6 +9,7 @@ use App\Models\Plan;
 use App\Models\UserTrafficPackage;
 use App\Services\Plugin\HookManager;
 use App\Utils\Helper;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Collection;
 
@@ -84,57 +85,78 @@ class ServerService
         })->values();
     }
 
-    /**
-     * 根据权限组获取可用的用户列表
-     * @param array $groupIds
-     * @return Collection
-     */
-    public static function getAvailableUsers(Server $node, ?array $candidateIds = null)
+    /** Apply the same live eligibility check to both node endpoints, including private ownership. */
+    private static function nodeUsersQuery(Server $node, ?array $candidateIds = null): Builder
     {
-        $users = User::query()
-            ->leftJoin('v2_user_traffic_packages as traffic_packages', function ($join) {
-                $join->on('v2_user.id', '=', 'traffic_packages.user_id')
-                    ->where('traffic_packages.status', UserTrafficPackage::STATUS_ACTIVE)
-                    ->where('traffic_packages.remaining_bytes', '>', 0);
-            })
-            ->whereIn('v2_user.group_id', $node->group_ids)
+        $groups = $node->group_ids ?? [];
+        // One aggregate row even for a public group. Mixed or ambiguous ownership fails closed.
+        $owners = Plan::query()->where('plan_type', Plan::TYPE_EXCLUSIVE)
+            ->whereIn('group_id', $groups)
+            ->selectRaw('COUNT(*) AS owner_count, MIN(id) AS private_plan, MIN(owner_user_id) AS private_user');
+
+        return User::query()
+            ->crossJoinSub($owners, 'ownership')
+            ->whereIn('v2_user.group_id', $groups)
             ->when($candidateIds !== null, fn ($query) => $query->whereIn('v2_user.id', $candidateIds))
             ->where('v2_user.banned', 0)
+            ->where(fn ($q) => $q->whereNull('v2_user.custom_pending_order_id')->orWhere('v2_user.custom_pending_order_id', 0))
+            ->where(function ($query) use ($groups) {
+                $query->where('ownership.owner_count', 0);
+                if (count($groups) === 1) {
+                    $query->orWhere(fn ($q) => $q->where('ownership.owner_count', 1)
+                        ->whereColumn('v2_user.id', 'ownership.private_user')
+                        ->whereColumn('v2_user.plan_id', 'ownership.private_plan'));
+                }
+            })
+            ->where(fn ($q) => $q->whereRaw(
+                '((v2_user.expired_at >= ? OR v2_user.expired_at IS NULL) AND v2_user.u + v2_user.d < v2_user.transfer_enable)',
+                [time()]
+            )->orWhereExists(self::activePackages()->selectRaw('1')));
+    }
+
+    private static function activePackages(): \Illuminate\Database\Query\Builder
+    {
+        return DB::table('v2_user_traffic_packages')
+            ->whereColumn('user_id', 'v2_user.id')
+            ->where('status', UserTrafficPackage::STATUS_ACTIVE)
+            ->where('remaining_bytes', '>', 0);
+    }
+
+    private static function nodeUserDetails(Server $node, ?array $candidateIds = null): Builder
+    {
+        return self::nodeUsersQuery($node, $candidateIds)
             ->select([
-                'v2_user.id',
-                'v2_user.custom_pending_order_id',
-                'v2_user.plan_id',
-                'v2_user.uuid',
-                'v2_user.speed_limit',
-                'v2_user.device_limit',
-                DB::raw('COALESCE(SUM(traffic_packages.remaining_bytes), 0) as package_remaining'),
+                'v2_user.id', 'v2_user.custom_pending_order_id', 'v2_user.plan_id',
+                'v2_user.uuid', 'v2_user.speed_limit', 'v2_user.device_limit',
             ])
-            ->groupBy([
-                'v2_user.id',
-                'v2_user.custom_pending_order_id',
-                'v2_user.plan_id',
-                'v2_user.uuid',
-                'v2_user.speed_limit',
-                'v2_user.device_limit',
-                'v2_user.expired_at',
-                'v2_user.u',
-                'v2_user.d',
-                'v2_user.transfer_enable',
-            ])
-            ->havingRaw('(v2_user.expired_at >= ? OR v2_user.expired_at IS NULL) AND (v2_user.u + v2_user.d < v2_user.transfer_enable)', [time()])
-            ->orHavingRaw('COALESCE(SUM(traffic_packages.remaining_bytes), 0) > 0')
-            ->get();
-        $users = $users->filter(fn ($user) => !$user->custom_pending_order_id);
-        $owners = Plan::where('plan_type', Plan::TYPE_EXCLUSIVE)
-            ->whereIn('group_id', $node->group_ids)->get();
-        if ($owners->isNotEmpty()) {
-            $owner = $owners->first();
-            $users = count($node->group_ids) === 1 && $owners->count() === 1
-                ? $users->filter(fn ($user) => (int) $user->id === (int) $owner->owner_user_id
-                    && (int) $user->plan_id === (int) $owner->id)
-                : collect();
-        }
+            ->selectSub(self::activePackages()->selectRaw('COALESCE(SUM(remaining_bytes), 0)'), 'package_remaining')
+            ->orderBy('v2_user.id');
+    }
+
+    public static function getAvailableUsers(Server $node, ?array $candidateIds = null)
+    {
+        $users = self::nodeUserDetails($node, $candidateIds)->get();
         return HookManager::filter('server.users.get', $users, $node);
+    }
+
+    /** Only hydrate Eloquent models when a plugin needs them. Never cache node credentials. */
+    public static function nodeUserRows(Server $node)
+    {
+        if (isset(HookManager::getFilters()['server.users.get'])) {
+            return self::getAvailableUsers($node);
+        }
+
+        return self::nodeUserDetails($node)->toBase()->get();
+    }
+
+    public static function deviceLimitedUsers(Server $node): Collection
+    {
+        if (isset(HookManager::getFilters()['server.users.get'])) {
+            return self::getAvailableUsers($node)->where('device_limit', '>', 0);
+        }
+
+        return self::nodeUsersQuery($node)->where('v2_user.device_limit', '>', 0)
+            ->toBase()->get(['v2_user.id']);
     }
 
     // 获取路由规则

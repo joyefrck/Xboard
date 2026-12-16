@@ -83,6 +83,8 @@ jobs:
           env -u ONLINE_STATUS_TEST_PORT php tests/online-status-locking.php
           php tests/online-status-locking.php
           php tests/online-status-locking-concurrency.php
+          php tests/stat-user-batch.php
+          php tests/uniproxy-performance.php
       - name: Verify real modern REALITY probes with fixed release binaries
         env:
           V2BX_TEST_LOG: debug
