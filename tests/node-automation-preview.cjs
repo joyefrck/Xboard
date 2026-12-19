@@ -48,7 +48,10 @@ const server = http.createServer(async (req, res) => {
     const data = body ? JSON.parse(body) : Object.fromEntries(url.searchParams);
     const group = groups.find(g => g.id === Number(data.group_id || data.id) || g.domain === data.domain);
     const action = url.pathname.split('/server/automation')[1];
-    if (action === '/fetch') return json({ connection, groups, probe_accounts: probeAccounts, permission_groups: permissionGroups, account_changes: [...changes.values()] });
+    if (action === '/fetch') {
+      const ids = url.searchParams.getAll('operation_ids[]').map(Number);
+      return json({ connection, groups, operations: events.filter(e => ids.includes(e.id)), probe_accounts: probeAccounts, permission_groups: permissionGroups, account_changes: [...changes.values()] });
+    }
     if (action === '/users') return json(accounts.filter(u => u.group_id === Number(data.group_id) &&
       (u.email.includes(data.search) || String(u.id) === data.search)));
     if (action === '/connection/save') { connection.zone_name = data.zone_name; connection.verified_at = null; return json(connection); }
@@ -83,10 +86,10 @@ const server = http.createServer(async (req, res) => {
     if (action === '/backup/drop') { group.backups = group.backups.filter(b => b.id !== Number(data.id)); return json(true); }
     if (action === '/operation') {
       const event = { id: events.length + 1, group_id: group.id, action: data.action, status: 'queued', created_at: stamp(), message: null };
-      events.push(event);
+      events.push(event); group.pending_operation = event;
       setTimeout(() => {
-        event.status = 'completed'; event.message = '测试环境验证通过';
-        if (data.action === 'enable') { group.enabled = true; group.state = 'healthy'; }
+        group.pending_operation = null; event.status = 'completed'; event.message = '测试环境验证通过';
+        if (data.action === 'enable') { group.enabled = true; group.state = 'healthy'; group.reason = null; group.failures = 0; }
         if (data.action === 'test') { const b = group.backups.find(b => b.id === data.backup_id); b.state = 'ready'; b.tested_at = stamp(); }
         if (data.action === 'manual') { const b = group.backups.find(b => b.id === data.backup_id); event.from_ip = group.current_ip; event.to_ip = b.ip; group.current_ip = b.ip; b.state = 'active'; group.state = 'propagating'; group.last_switched_at = stamp(); }
       }, 800); return json(event);

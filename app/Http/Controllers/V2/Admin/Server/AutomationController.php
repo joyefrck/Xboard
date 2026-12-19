@@ -20,9 +20,13 @@ class AutomationController extends Controller
         catch (AutomationException $e) { return $this->fail([422, $e->getMessage()]); }
     }
 
-    public function fetch()
+    public function fetch(Request $request)
     {
-        return $this->respond(function () {
+        $data = $request->validate(['operation_ids' => 'sometimes|array', 'operation_ids.*' => 'integer|min:1']);
+        return $this->respond(function () use ($data) {
+            // Read tracked jobs before the groups so a terminal response includes the committed state.
+            $operations = empty($data['operation_ids']) ? [] : Event::whereIn('id', $data['operation_ids'])
+                ->orderBy('id')->get(['id', 'group_id', 'action', 'status', 'message']);
             $domains = $this->service->domains();
             $groups = Group::with('backups')->get()->keyBy('domain');
             $pending = Event::whereIn('status', AutomationService::PENDING)
@@ -46,7 +50,7 @@ class AutomationController extends Controller
                 $accounts[] = ['group_id' => (int) $groupId, 'id' => (int) $userId, 'email' => $user?->email];
             }
             $permissions = ServerGroup::orderBy('id')->get(['id', 'name']);
-            return ['connection' => Connection::first(), 'groups' => $rows,
+            return ['connection' => Connection::first(), 'groups' => $rows, 'operations' => $operations,
                 'probe_accounts' => $accounts, 'permission_groups' => $permissions,
                 'account_changes' => ProbeAccountChange::statuses($permissions->modelKeys()),
                 'interval' => 60, 'threshold' => 3, 'cooldown' => 600];

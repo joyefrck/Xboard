@@ -81,3 +81,58 @@ test('account editing stays available beside running policies and only locks the
     else global.window = original;
   }
 });
+
+test('submitting or polling one domain leaves the next domain available', async () => {
+  const { createAutomationPage } = await moduleReady;
+  const data = { groups: [1, 2].map(id => ({ ...group('paused'), id, domain: id + '.example.test', record_id: 'r' + id })) };
+  const hooks = [], rows = {}, posts = [];
+  let index = 0, mount;
+  const React = {
+    useState(initial) {
+      const i = index++;
+      if (!(i in hooks)) hooks[i] = initial;
+      return [hooks[i], value => { hooks[i] = typeof value === 'function' ? value(hooks[i]) : value; }];
+    },
+    useRef(value) { return hooks[index++] ??= { current: value }; },
+    useEffect(fn, deps) { if (!deps.length) mount = fn; },
+    createElement(type, props, ...children) {
+      if (type?.name === 'GroupRow') {
+        const actions = type(props).children[3];
+        rows[props.group.id] = actions.children.map(button => ({ ...button.props, text: button.children[0] }));
+      }
+      return { type, props, children };
+    },
+  };
+  const api = { get: async () => ({ data }), post: (_, body) => new Promise(resolve => posts.push({ id: body.id, resolve })) };
+  const original = global.window;
+  try {
+    global.window = { settings: { secure_path: 'preview' } };
+    const Page = createAutomationPage({ React, api, layout: {} });
+    const render = () => { index = 0; Page(); };
+    render();
+    mount();
+    await new Promise(resolve => setImmediate(resolve));
+    render();
+    const first = rows[1][0].onClick();
+    render();
+    assert.equal(rows[1][0].disabled, true);
+    assert.equal(rows[2][0].disabled, false);
+    assert.equal(rows[2][1].disabled, false);
+    const second = rows[2][0].onClick();
+    assert.deepEqual(posts.map(p => p.id), [1, 2]);
+    posts[1].resolve({ data: { id: 22, status: 'queued' } });
+    await second;
+    render();
+    assert.equal(rows[2][0].text, '暂停自动化');
+    assert.equal(rows[1][0].disabled, true);
+    posts[0].resolve({ status: 'fail', message: 'submission failed' });
+    await first;
+    render();
+    assert.equal(rows[1][0].disabled, false);
+    assert.equal(rows[2][0].text, '暂停自动化');
+    assert.equal(rows[2][1].disabled, true);
+  } finally {
+    if (original === undefined) delete global.window;
+    else global.window = original;
+  }
+});

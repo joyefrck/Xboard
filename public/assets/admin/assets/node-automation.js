@@ -4,7 +4,7 @@ export const stateLabels = {
   propagating: '等待 DNS 生效', switching: '切换中', no_backup: '无可用备用',
   probe_error: '检测异常', config_error: '配置异常', dns_conflict: 'DNS 冲突', dns_unknown: '等待 DNS 回读',
   unchecked: '未测试', ready: '测试通过', failed: '失败', needs_review: '待检查', active: '当前 VPS',
-  queued: '等待执行', running: '执行中', prepared: 'DNS 修改待确认', verifying: '验证新 VPS',
+  submitting: '提交中', queued: '等待执行', running: '执行中', prepared: 'DNS 修改待确认', verifying: '验证新 VPS',
   completed: '完成', cancelled: '已取消',
 };
 
@@ -176,7 +176,9 @@ export function createAutomationPage({ React: R, api, layout }) {
 
   const stateBadge = group => {
     const status = groupStatus(group);
-    return h('span', { className: 'na-badge na-status na-tone-' + status.key }, status.label);
+    const retry = group.state === 'config_error' && group.record_id && group.current_ip;
+    return h('span', { className: 'na-badge na-status na-tone-' + status.key, title: group.reason || undefined },
+      retry ? '配置异常 · 重试中' : status.label);
   };
 
   async function copyAddress(address) {
@@ -230,32 +232,36 @@ export function createAutomationPage({ React: R, api, layout }) {
         status === 'copied' ? '已复制 ' + address : status === 'error' ? '复制失败，请重试' : ''));
   }
 
-  function GroupRow({ group, accountsReady, perform, openLogs, openIp, queue, busy, requestBusy, pending }) {
-    const mayPause = !!group.enabled || !!group.pending_operation || pending;
-    const locked = !!group.enabled || !!group.pending_operation || busy;
+  const pending = event => event && !['completed', 'failed', 'cancelled'].includes(event.status);
+
+  function GroupRow({ group, accountsReady, perform, openLogs, openIp, queue, busy, operation }) {
+    const task = group.pending_operation || operation;
+    const mayPause = !!group.enabled || !!group.pending_operation || !!(operation?.id && pending(operation));
+    const locked = mayPause || busy;
     return h('article', { className: 'na-group', 'aria-label': group.domain },
       h('div', { className: 'na-domain' }, h('strong', null, group.domain),
         h('ul', { className: 'na-node-list na-muted' }, group.nodes.map(n => h(NodeAddress, { key: n.id, domain: group.domain, node: n })))),
       h('div', { className: 'na-current-ip' }, h('span', { className: 'na-mobile-label na-muted' }, '当前 IP'),
         h('span', { className: group.current_ip ? 'na-ip' : 'na-muted' }, group.current_ip || '未匹配 DNS')),
-      h('div', { className: 'na-group-status' }, stateBadge(group),
+      h('div', { className: 'na-group-status' },
+        pending(task) ? h('span', { role: 'status', className: 'na-badge na-status na-tone-processing' }, label(task.status)) : stateBadge(group),
         h('span', { className: 'na-muted' }, '失败 ' + group.failures + '/3 · 备用 ' + standbyCount(group))),
       h('div', { className: 'na-actions na-row-actions', 'aria-label': group.domain + ' 操作' },
-        button(mayPause ? '暂停自动化' : '验证并开启', () => mayPause ? perform('/pause', { id: group.id }) : queue(group, 'enable'), !group.id || (!mayPause && (!group.record_id || !accountsReady)) || (mayPause ? requestBusy : busy), mayPause ? '' : 'na-primary'),
+        button(mayPause ? '暂停自动化' : '验证并开启', () => mayPause ? perform('/pause', { id: group.id }) : queue(group, 'enable'), !group.id || (!mayPause && (!group.record_id || !accountsReady)) || busy, mayPause ? '' : 'na-primary'),
         button(group.record_id ? '重新验证配置并匹配 DNS' : '验证配置并匹配 DNS', () => perform('/save', { domain: group.domain }), locked || !accountsReady),
-        button('切换记录', () => openLogs(group), !group.id || requestBusy),
-        button('IP 管理', () => openIp(group))));
+        button('切换记录', () => openLogs(group), !group.id),
+        button('IP 管理', () => openIp(group))),
+      operation?.status === 'failed' ? h('div', { className: 'na-error', role: 'alert', style: { gridColumn: '1 / -1' } }, operation.message || '操作失败') : null);
   }
 
-  function GroupDetails({ group, perform, queue, busy, error, message, operation }) {
+  function GroupDetails({ group, perform, queue, busy, operation }) {
     const [editing, setEditing] = R.useState(null);
     const locked = !!group.enabled || !!group.pending_operation || busy;
+    const task = group.pending_operation || operation;
     return h('div', { className: 'na-group-body' },
-        error ? h('p', { className: 'na-alert na-error', role: 'alert' }, error) : null,
-        message ? h('p', { className: 'na-alert', role: 'status' }, message) : null,
         group.reason ? h('p', { className: 'na-alert na-error', role: 'status' }, group.reason) : null,
-        group.pending_operation || operation ? h('p', { className: 'na-note', role: 'status' },
-          '后台操作：' + label((group.pending_operation || operation).status) + ' · ' + ((group.pending_operation || operation).message || '等待后台验证')) : null,
+        task ? h('p', { className: 'na-note', role: 'status' },
+          '后台操作：' + label(task.status) + (task.message ? ' · ' + task.message : '')) : null,
         h('dl', { className: 'na-overview' },
           [['当前 IP', h('span', { className: 'na-ip' }, group.current_ip || '未匹配 DNS')], ['自动化状态', stateBadge(group)],
             ['最近检测', time(group.last_checked_at)], ['最近切换', time(group.last_switched_at)]].map(([title, value]) =>
@@ -357,7 +363,13 @@ export function createAutomationPage({ React: R, api, layout }) {
     const [error, setError] = R.useState('');
     const [search, setSearch] = R.useState('');
     const [statuses, setStatuses] = R.useState([]);
-    const [operation, setOperation] = R.useState(null);
+    const [operations, setOperations] = R.useState({});
+    const tracked = R.useRef([]);
+    const requests = R.useRef(new Set());
+    const running = Object.values(operations).some(pending) || data.groups.some(g => g.pending_operation);
+    R.useEffect(() => {
+      tracked.current = Object.values(operations).filter(op => op?.id && pending(op)).map(op => op.id);
+    }, [operations]);
     const [logs, setLogs] = R.useState(null);
     const [ipDomain, setIpDomain] = R.useState(null);
     const [loaded, setLoaded] = R.useState(false);
@@ -370,9 +382,18 @@ export function createAutomationPage({ React: R, api, layout }) {
     async function load() {
       const request = ++refreshId.current;
       try {
-        const value = await call('/fetch', {}, 'get');
+        const ids = tracked.current;
+        const value = await call('/fetch', ids.length ? { operation_ids: ids } : {}, 'get');
         if (live.current && request === refreshId.current) {
           setData(value);
+          if (ids.length) setOperations(current => {
+            const next = { ...current };
+            const results = new Map(value.operations?.map(op => [op.id, op]));
+            for (const [domain, op] of Object.entries(current)) {
+              if (op?.id && ids.includes(op.id)) next[domain] = results.get(op.id) || null;
+            }
+            return next;
+          });
           if (!zoneInitialized.current) { setZone(value.connection?.zone_name || '443ds443.com'); zoneInitialized.current = true; }
         }
       } catch (e) { if (live.current) setError(e.message || '加载失败'); }
@@ -380,43 +401,58 @@ export function createAutomationPage({ React: R, api, layout }) {
     }
     R.useEffect(() => {
       live.current = true; load();
-      const timer = setInterval(load, 10000);
-      return () => { live.current = false; clearInterval(timer); };
+      return () => { live.current = false; };
     }, []);
-    async function perform(path, payload) {
-      setBusy(true); setError(''); setMessage('');
-      try { await call(path, payload); setMessage('操作成功'); await load(); return true; }
-      catch (e) { setError(e.message || '操作失败'); return false; }
-      finally { setBusy(false); }
-    }
-    async function queue(group, action, backup) {
-      if (action === 'manual' && !window.confirm('将 ' + group.domain + ' 切换到 ' + backup.ip + '？影响：' + group.nodes.map(n => n.name).join('、') + '。备用测试合格后才修改 DNS。')) return;
-      setBusy(true); setError(''); setMessage('');
-      try {
-        const event = await call('/operation', { id: group.id, action, backup_id: backup?.id, request_id: crypto.randomUUID() });
-        setOperation({ group, event }); setMessage('任务已提交，等待后台验证。');
-      } catch (e) { setError(e.message || '提交失败'); }
-      finally { setBusy(false); }
-    }
     R.useEffect(() => {
-      if (!operation || ['completed', 'failed', 'cancelled'].includes(operation.event.status)) return;
+      // Slow responses must finish before the next poll supersedes them.
       let cancelled = false;
-      const timer = setInterval(async () => {
-        try {
-          const page = await call('/logs', { id: operation.group.id }, 'get');
-          const event = page.data.find(e => e.id === operation.event.id);
-          if (!cancelled && event) {
-            setOperation({ ...operation, event });
-            if (['completed', 'failed', 'cancelled'].includes(event.status)) { clearInterval(timer); await load(); }
-          }
-        } catch (e) { if (!cancelled) setError(e.message || '任务状态读取失败'); }
-      }, 3000);
-      return () => { cancelled = true; clearInterval(timer); };
-    }, [operation?.event.id, operation?.event.status]);
+      const interval = running ? 3000 : 10000;
+      async function poll() {
+        await load();
+        if (!cancelled) timer = setTimeout(poll, interval);
+      }
+      let timer = setTimeout(poll, interval);
+      return () => { cancelled = true; clearTimeout(timer); };
+    }, [running]);
+
+    async function perform(path, payload, domain) {
+      // Only connection changes are global. POSTs and queued events belong to their own domain.
+      if (domain && requests.current.has(domain)) return false;
+      function update(event) {
+        setOperations(current => ({ ...current, [domain]: event }));
+      }
+      if (domain) {
+        requests.current.add(domain);
+        update({ status: 'submitting' });
+      } else {
+        setBusy(true); setError(''); setMessage('');
+      }
+      try {
+        const result = await call(path, payload);
+        if (path === '/operation') update(result);
+        else {
+          await load();
+          if (domain) update(null);
+          else setMessage('操作成功');
+        }
+        return true;
+      } catch (e) {
+        if (domain) update({ status: 'failed', message: e.message || '操作失败' });
+        else setError(e.message || '操作失败');
+        return false;
+      } finally {
+        if (domain) requests.current.delete(domain);
+        else setBusy(false);
+      }
+    }
+    function queue(group, action, backup) {
+      if (action === 'manual' && !window.confirm('将 ' + group.domain + ' 切换到 ' + backup.ip + '？影响：' + group.nodes.map(n => n.name).join('、') + '。备用测试合格后才修改 DNS。')) return;
+      return perform('/operation', { id: group.id, action, backup_id: backup?.id, request_id: crypto.randomUUID() }, group.domain);
+    }
     const openLogs = group => setLogs(group);
     const openIp = group => { setError(''); setMessage(''); setIpDomain(group.domain); };
-    const running = operation && !['completed', 'failed', 'cancelled'].includes(operation.event.status);
     const ipGroup = data.groups.find(g => g.domain === ipDomain);
+    const forDomain = domain => (path, payload) => perform(path, payload, domain);
     const searchedGroups = filterGroups(data.groups, search);
     const visibleGroups = filterGroups(searchedGroups, '', statuses);
     const statusCounts = searchedGroups.reduce((counts, group) => {
@@ -429,7 +465,6 @@ export function createAutomationPage({ React: R, api, layout }) {
       h('header', null, h('h2', null, '自动化配置'), h('p', null, '检测节点持续不可用，验证备用后自动切换 DNS。每 60 秒检测，连续 3 轮失败触发，切换后冷却 10 分钟。')),
       error ? h('div', { role: 'alert', className: 'na-alert na-error' }, error) : null,
       message ? h('div', { role: 'status', className: 'na-alert' }, message) : null,
-      operation ? h('div', { role: 'status', className: 'na-alert' }, operation.group.domain + '：' + label(operation.event.status) + ' · ' + (operation.event.message || '后台任务执行中，页面每 3 秒更新')) : null,
       h('div', { className: 'na-tabs', role: 'tablist', 'aria-label': '自动化配置页面' }, tabs.map((item, index) =>
         h('button', { key: item.id, id: 'na-tab-' + item.id, type: 'button', role: 'tab',
           'aria-selected': tab === item.id, 'aria-controls': 'na-panel-' + item.id, tabIndex: tab === item.id ? 0 : -1,
@@ -462,9 +497,9 @@ export function createAutomationPage({ React: R, api, layout }) {
         !loaded ? h('p', { className: 'na-empty', role: 'status' }, '正在加载节点与备用池…') :
         !data.groups.length ? h('p', { className: 'na-empty' }, '暂无使用域名的节点。IP 地址节点不支持 DNS 自动切换。') :
         !visibleGroups.length ? h('div', { className: 'na-empty' }, h('p', null, '没有符合当前筛选条件的域名或节点'), button('清除筛选', () => { setSearch(''); setStatuses([]); })) :
-          visibleGroups.map(g => h(GroupRow, { key: g.domain, group: g, accountsReady: g.nodes.every(n => data.probe_accounts?.some(a => n.group_ids?.map(Number).includes(a.group_id))), perform, queue, openLogs, openIp, busy: busy || running,
-            requestBusy: busy, pending: running && operation.group.id === g.id }))),
-      loaded ? h('p', { className: 'na-pool-footer na-muted' }, '显示 ' + visibleGroups.length + ' / ' + data.groups.length + ' 个域名 · 每 10 秒更新状态') : null),
+          visibleGroups.map(g => h(GroupRow, { key: g.domain, group: g, accountsReady: g.nodes.every(n => data.probe_accounts?.some(a => n.group_ids?.map(Number).includes(a.group_id))), perform: forDomain(g.domain), queue, openLogs, openIp,
+            busy: busy || operations[g.domain]?.status === 'submitting', operation: operations[g.domain] }))),
+      loaded ? h('p', { className: 'na-pool-footer na-muted' }, '显示 ' + visibleGroups.length + ' / ' + data.groups.length + ' 个域名 · 每 ' + (running ? 3 : 10) + ' 秒更新状态') : null),
       h('div', { id: 'na-panel-settings', role: 'tabpanel', 'aria-labelledby': 'na-tab-settings', className: 'na-tab-panel', hidden: tab !== 'settings' },
       h('section', { className: 'na-connection', 'aria-label': 'Cloudflare 连接' },
         h('div', { className: 'na-section-title' }, h('h3', null, 'Cloudflare 连接'), h('span', { className: 'na-badge' }, data.connection?.verified_at ? '连接已验证' : data.connection ? 'Token 已配置，待验证' : '尚未配置')),
@@ -489,8 +524,8 @@ export function createAutomationPage({ React: R, api, layout }) {
         h('section', { className: 'na-log', 'aria-label': '全部切换记录' }, h(LogList, { active: tab === 'logs' }))),
       logs ? h(Dialog, { key: 'logs-' + logs.id, title: logs.domain + ' · 切换记录', close: () => setLogs(null), closeLabel: '关闭记录' }, h(LogList, { group: logs })) : null,
       ipDomain ? h(Dialog, { key: 'ip-' + ipDomain, title: ipDomain + ' · IP 管理', close: () => setIpDomain(null), closeLabel: '关闭 IP 管理' },
-        ipGroup ? h(GroupDetails, { group: ipGroup, perform, queue, busy: busy || running, error, message,
-          operation: operation?.group.domain === ipDomain ? operation.event : null }) : h('p', { className: 'na-empty' }, '该域名已不在节点管理中，请关闭后刷新列表。')) : null);
+        ipGroup ? h(GroupDetails, { group: ipGroup, perform: forDomain(ipDomain), queue,
+          busy: busy || !!ipGroup.pending_operation || !!pending(operations[ipDomain]), operation: operations[ipDomain] }) : h('p', { className: 'na-empty' }, '该域名已不在节点管理中，请关闭后刷新列表。')) : null);
     return h(layout.Root, null, h(layout.Header, null,
       h('div', { className: 'hidden md:block' }, h(layout.Search)),
       h('div', { className: 'ml-auto flex items-center space-x-4' }, h(layout.Language), h(layout.User))),

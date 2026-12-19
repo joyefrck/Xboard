@@ -119,9 +119,35 @@ foreach (['invalidUser', 'brokenRuntime', 'brokenTargets'] as $error) {
     roundFor($g,$s); expect($dns->writes === 0 && $g->failures === 0, $error . ' cannot count as VPS failure');
 }
 [$g,$b,$dns,$p,$s] = fixture(); $p->unsupportedVless = true; $g->update(['failures' => 2]); roundFor($g,$s);
-expect(!$g->enabled && $g->state === 'config_error' && $g->failures === 0 && $dns->writes === 0 && $p->calls === [], 'unsupported enhanced VLESS stops automation without DNS writes or probes');
+expect($g->state === 'config_error' && $g->failures === 0 && $dns->writes === 0 && $p->calls === [], 'unsupported enhanced VLESS blocks DNS writes and probes');
+$p->unsupportedVless = false; $p->script = [$g->current_ip => [true]];
+roundFor($g,$s);
+expect($g->enabled && $g->state === 'healthy' && $dns->writes === 0, 'supported protocol recovers automatically');
+
+[$g,$b,$dns,$p,$s] = fixture(); $p->hash='changed';
+$b->update(['state'=>'ready', 'tested_hash'=>'config-1', 'tested_at'=>now()]);
+$old = Backup::create(['group_id'=>$g->id,'name'=>'old','ip'=>'198.51.100.9','enabled'=>false,'state'=>'needs_review']);
+$g->update(['failures'=>2,'cooldown_until'=>now()->addMinutes(5)]);
+roundFor($g,$s);
+expect($g->state === 'config_error' && $dns->writes === 0, 'node config drift stops switching');
+roundFor($g,$s);
+expect($g->config_hash==='config-1' && !$g->failures && $g->state==='config_error' && $dns->writes===0, 'failed new baseline stays isolated');
+$p->script = [$g->current_ip => [true]];
+roundFor($g,$s);
+expect($g->enabled && $g->state==='healthy' && !$g->reason && $g->config_hash==='changed' && $dns->writes===0, 'new baseline recovers without rewriting DNS');
+expect($b->refresh()->state==='unchecked' && !$b->tested_hash && !$b->tested_at && $old->refresh()->state==='needs_review' && $g->cooldown_until->isFuture(), 'recovery clears stale tests and preserves quarantine and cooldown');
+
 [$g,$b,$dns,$p,$s] = fixture(); $p->hash='changed'; roundFor($g,$s);
-expect(!$g->enabled && $g->state === 'config_error' && $dns->writes === 0, 'node config drift stops automation');
+$dns->record['ttl']=300; $p->script=[$g->current_ip=>[true]]; roundFor($g,$s);
+expect(!$g->enabled && $g->state==='dns_conflict' && $g->config_hash==='config-1' && $dns->writes===0, 'automatic recovery refuses external TTL changes');
+
+[$g,$b,$dns,$p,$s] = fixture(); $p->hash='changed'; roundFor($g,$s);
+$s->pause($g); $p->script=[$g->current_ip=>[true]]; roundFor($g,$s);
+expect(!$g->enabled && $g->state==='paused' && !$p->calls && $dns->writes===0, 'administrator pause cancels recovery');
+
+[$g,$b,$dns,$p,$s] = fixture(); $p->hash='changed'; $g->update(['state'=>'config_error','enabled'=>false]);
+roundFor($g,$s);
+expect(!$g->enabled && $g->state==='paused' && $g->config_hash==='changed' && $dns->writes===0, 'legacy disabled group rematches but never self-enables');
 [$g,$b,$dns,$p,$s] = fixture(); $dns->record['content']='198.51.100.99'; roundFor($g,$s);
 expect(!$g->enabled && $g->state==='dns_conflict' && $dns->writes===0, 'external DNS IP edit stops automation');
 [$g,$b,$dns,$p,$s] = fixture(); $p->script=[$g->current_ip=>[false]];
@@ -133,6 +159,38 @@ $p->script=['198.51.100.1'=>[true], '198.51.100.2'=>[true]];
 $e=operation($g,'enable'); $s->runOperation($e->id);
 expect($g->refresh()->enabled && $dns->record['ttl']===60 && $e->refresh()->status==='completed', 'enable verifies baseline, backup and TTL');
 expect($b->refresh()->state==='ready', 'enable tests the backup twice');
+
+[$g,$b,$dns,$p,$s] = fixture();
+$g->update(['enabled'=>false, 'state'=>'config_error', 'reason'=>'旧的开启失败']);
+$b->delete(); $dns->record['ttl']=300;
+$p->script=[$g->current_ip=>[true,false,false,false,true]];
+$e=operation($g,'enable'); $s->runOperation($e->id);
+expect($g->refresh()->enabled && $g->state==='healthy' && !$g->reason && $e->refresh()->status==='completed',
+    'empty standby pool enables monitoring and clears a prior configuration error');
+expect($p->calls===[$g->current_ip] && $dns->record['ttl']===60 && str_contains($e->message,'无备用'),
+    'empty pool checks only the primary, confirms TTL and reports no standby');
+roundFor($g,$s); roundFor($g,$s); roundFor($g,$s);
+expect($g->enabled && $g->state==='no_backup' && $dns->writes===1 && $dns->record['content']===$g->current_ip,
+    'primary outage stays visible without changing DNS or disabling checks');
+roundFor($g,$s);
+expect($g->enabled && $g->state==='healthy' && !$g->failures && !$g->reason, 'monitoring recovers after primary returns');
+
+[$g,$b,$dns,$p,$s] = fixture(); $g->update(['enabled'=>false]); $b->update(['enabled'=>false,'state'=>'needs_review']);
+$dns->loseReadAfterWrite=true; $p->script=[$g->current_ip=>[true]];
+$e=operation($g,'enable'); $s->runOperation($e->id);
+expect(!$g->refresh()->enabled && $e->refresh()->status==='dns_unknown', 'no standby still requires DNS confirmation');
+$dns->unavailable=false; $s->runOperation($e->id);
+expect($g->refresh()->enabled && $dns->writes===1 && str_contains($e->refresh()->message,'无备用') && $b->refresh()->state==='needs_review',
+    'delayed confirmation preserves no-standby result and quarantine');
+
+[$g,$b,$dns,$p,$s] = fixture(); $g->update(['enabled'=>false]); $b->delete();
+$e=operation($g,'enable'); $s->runOperation($e->id);
+expect(!$g->refresh()->enabled && $e->refresh()->status==='failed' && !$dns->writes, 'empty pool never bypasses primary validation');
+[$g,$b,$dns,$p,$s] = fixture(); $g->update(['enabled'=>false]); $p->script=[$g->current_ip=>[true],$b->ip=>[true,false]];
+$e=operation($g,'enable'); $s->runOperation($e->id);
+expect(!$g->refresh()->enabled && $e->refresh()->status==='failed' && !$dns->writes && $b->refresh()->state==='failed',
+    'a configured standby failing its second test is not an empty pool');
+
 [$g,$b,$dns,$p,$s] = fixture(); $g->update(['enabled'=>false]); $dns->record['ttl']=1;
 $p->script=['198.51.100.1'=>[true], '198.51.100.2'=>[true]]; $dns->rejectWrite=true;
 $e=operation($g,'enable'); $s->runOperation($e->id);
@@ -170,8 +228,9 @@ expect(!$g->refresh()->enabled && $e->refresh()->status==='failed','TTL already 
 [$g,$b,$dns,$p,$s] = fixture(); $dns->record['content']=$b->ip;
 $e=operation($g,'manual',$b->id,['status'=>'prepared','from_ip'=>$g->current_ip,'to_ip'=>$b->ip,'record_before'=>$dns->record]);
 $p->invalidUser=true;$s->runOperation($e->id);
-expect($e->refresh()->status==='failed' && !$g->refresh()->enabled && $g->current_ip===$b->ip,'invalid identity after DNS commit ends pending operation without reverting IP');
-$s->requireEditable($g); expect(true,'configuration can be repaired after committed DNS verification failure');
+expect($e->refresh()->status==='failed' && $g->refresh()->state==='config_error' && $g->current_ip===$b->ip,'invalid identity after DNS commit ends pending operation without reverting IP');
+$p->invalidUser=false; $p->script=[$b->ip=>[true]]; roundFor($g,$s);
+expect($g->enabled && $g->state==='propagating' && $g->current_ip===$b->ip && $dns->writes===0, 'recovery keeps the committed IP and its propagation window');
 
 [$g,$b,$dns,$p,$s] = fixture(); $g->update(['current_ip'=>$b->ip]);
 $e=operation($g,'manual',$b->id,['status'=>'verifying','from_ip'=>'198.51.100.1','to_ip'=>$b->ip]);

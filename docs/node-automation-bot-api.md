@@ -24,7 +24,7 @@ printf '%s' "$NODE_AUTOMATION_BOT_TOKEN" | openssl dgst -sha256
 | `GET /domains/{domain}` | 单个域名详情，包含每个备用 IP 最近一次的检测结果 `latest_check`。 |
 | `POST /domains/{domain}/backups` | 添加备用。JSON：`ip`（必填，公网 IPv4），`name`、`priority`（0–999）可省略。返回 201。 |
 | `POST /domains/{domain}/backups/{ip}/test` | 测试备用池中的这个 IP，连续两轮全部关联节点都通过才算成功。返回 202 和任务。 |
-| `POST /domains/{domain}/enable` | 开启自动化。系统会先测当前 VPS，再测备用，至少一台备用通过后才把 TTL 改为 60 秒并开启。返回 202 和任务。 |
+| `POST /domains/{domain}/enable` | 开启自动化。系统先测当前 VPS。有备用候选时至少一台须通过测试，无备用时仍可开启检测。两种情况均需把 TTL 改为 60 秒并回读确认。返回 202 和任务。 |
 | `POST /domains/{domain}/pause` | 暂停自动化。 |
 | `GET /operations/{id}` | 查询任务进度。 |
 

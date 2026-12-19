@@ -46,7 +46,7 @@ $db->schema()->create('v2_server_group', function(Blueprint $t) { $t->increments
 $db->table('v2_server_group')->insert([['id'=>1,'name'=>'level2'],['id'=>2,'name'=>'level3']]);
 (require dirname(__DIR__).'/database/migrations/2026_10_18_000001_add_group_probe_users_to_node_automation_settings.php')->up();
 $controller=new AutomationController($s,$dns);
-$data=payload($controller->fetch());
+$data=payload($controller->fetch(request([])));
 expect(count($data['data']['groups'])===1&&count($data['data']['groups'][0]['nodes'])===2,'shared domain produces one API group');
 expect(!array_key_exists('api_token',$data['data']['connection']),'API never returns token');
 // Node management sorts by display NodeID, not insertion order, domain, or lexical code.
@@ -56,7 +56,7 @@ foreach ([['1','z-order.example.test'],['2','a-order.example.test'],[null,'fallb
     ['Node10','node10.example.test'],['node2','node2.example.test'],['1','198.51.100.9']] as [$code,$host]) {
     Server::create(['code'=>$code,'name'=>'sorting fixture','type'=>'vless','host'=>$host,'port'=>'1001','group_ids'=>['1']]);
 }
-$ordered=payload($controller->fetch())['data']['groups'];
+$ordered=payload($controller->fetch(request([])))['data']['groups'];
 expect(array_column($ordered,'domain')===['z-order.example.test',$g->domain,'a-order.example.test',
     'fallback.example.test','node2.example.test','node10.example.test'],
     'domain groups follow natural display NodeID order with ID fallback and stable ties, excluding IP nodes');
@@ -94,6 +94,11 @@ $params['action']='manual';$data=payload($controller->operation(request($params)
 expect($data['status']==='fail','reused UUID cannot change operation');
 $controller->pause(request(['id'=>$g->id]));
 expect(ApiEvent::find($first['data']['id'])->status==='cancelled','pause cancels queued operation');
+$another = operation($g, 'test', $b->id);
+$tracked = payload($controller->fetch(request(['operation_ids'=>[$first['data']['id'],$another->id]])))['data'];
+expect(array_column($tracked['operations'],'status','id')===[$first['data']['id']=>'cancelled',$another->id=>'queued']
+    && $tracked['groups'][0]['pending_operation']['id']===$another->id,'polling returns exact job results independently from current pending operation');
+$another->delete();
 $before=ApiEvent::count();
 try{$controller->operation(request(['id'=>$g->id,'action'=>'test','backup_id'=>$b->id,'request_id'=>'not-a-uuid']));expect(false,'invalid UUID');}
 catch(Illuminate\Validation\ValidationException $e){expect(ApiEvent::count()===$before,'invalid request rejected before queueing');}
@@ -134,7 +139,7 @@ $saveUser(2,$alternate->id);
 expect($probe->fingerprint($g)!==$oldHash,'mixed-domain fingerprint changes when one group account changes');
 $saveUser(2,$other->id);
 $alternate->delete();
-$data=payload($controller->fetch());
+$data=payload($controller->fetch(request([])));
 expect(count($data['data']['probe_accounts'])===2&&$data['data']['permission_groups'][1]['name']==='level3','fetch returns group accounts and names');
 expect(!array_key_exists('probe_users',$data['data']['groups'][0]),'retired per-node account settings not exposed');
 expect(!str_contains(json_encode($data),'00000000-0000-4000'),'fetch never exposes proxy identity');
@@ -264,14 +269,14 @@ $data=$saveUser(2,$replacement->id);
 expect($data['data']['status']==='pending' && $probe->user($jp,$jpNode)->id===$other->id,'replacement is staged before live verification');
 $job=end($bus->jobs);
 expect($job->queue==='node_automation' && $job->connection==='node_automation','verification uses dedicated worker');
-$progress=payload($controller->fetch())['data']['account_changes'];
+$progress=payload($controller->fetch(request([])))['data']['account_changes'];
 expect($progress[0]['status']==='pending' && !isset($progress[0]['token'],$progress[0]['verified']),'only public progress returned');
 expect($saveUser(2,$replacement->id)['status']==='fail','double submission cannot overwrite pending change');
 $job->handle($changes);
 expect($liveProbe::$calls===[[$jp->domain,$jp->current_ip,$replacement->id]],'only changed active domain probed using new account');
 expect($probe->user($jp,$jpNode)->id===$other->id && $jp->refresh()->config_hash===$initial && $jp->failures===2 &&
     $bk->refresh()->state==='ready' && $jp->enabled,'failed verification preserves live configuration and history');
-expect(payload($controller->fetch())['data']['account_changes'][0]['status']==='failed','failure visible to administrator');
+expect(payload($controller->fetch(request([])))['data']['account_changes'][0]['status']==='failed','failure visible to administrator');
 $liveProbe::$pass=true;
 $saveUser(2,$replacement->id);
 $retry=end($bus->jobs);
@@ -290,7 +295,7 @@ expect(end($liveProbe::$calls)[1]===$jp->current_ip,'changed IP requires fresh v
 expect($probe->user($jp,$jpNode)->id===$replacement->id && $jp->refresh()->config_hash===$probe->fingerprint($jp)
     && $jp->enabled && $jp->failures===0 && $jp->record_id==='existing' && $bk->refresh()->state==='unchecked',
     'validated identity replaces the old one without pausing or rebinding');
-expect(payload($controller->fetch())['data']['account_changes']===[],'finished changes no longer pending');
+expect(payload($controller->fetch(request([])))['data']['account_changes']===[],'finished changes no longer pending');
 $jpNode->update(['port'=>'7777']);
 expect($saveUser(2,$other->id)['status']==='fail','cannot silently approve an unrelated node change');
 $jpNode->update(['port'=>'1003']);
@@ -329,4 +334,24 @@ expect($saveUser(1,null)['data']['status']==='pending','clear with another usabl
 end($bus->jobs)->handle($changes);
 expect($jp->refresh()->enabled && $probe->user($jp,$jpNode)->id===$replacement->id &&
     $jp->config_hash===$probe->fingerprint($jp),'clearing an active identity switches to the verified alternate');
+// Exercise the actual scheduled selection with the isolated queue dispatcher.
+[$g,$b,$dns,$p,$s]=fixture();
+$g->update(['enabled'=>false,'state'=>'config_error']);
+$paused=ApiGroup::create(['domain'=>'off.example.test','state'=>'paused','enabled'=>false]);
+$bus->jobs=[];
+(new App\Console\Commands\NodeAutomationCheck())->handle();
+expect(count($bus->jobs)===1 && $bus->jobs[0]->groupId===$g->id,'scheduler includes bound legacy errors and skips administrator pauses');
+$bus->jobs[0]->handle($s);
+// Direct handle() skips the worker's normal unique-job lock release.
+(new Illuminate\Bus\UniqueLock($app['cache']))->release($bus->jobs[0]);
+expect(!$g->refresh()->enabled && $g->state==='paused' && !$dns->writes,'scheduled repair cannot enable a previously disabled domain');
+$b->delete();
+$p->script=[$g->current_ip=>[true]];
+$controller=new AutomationController($s,$dns);
+$enable=payload($controller->operation(request(['id'=>$g->id,'action'=>'enable','request_id'=>(string) Str::uuid()])))['data'];
+end($bus->jobs)->handle($s);
+$pool=payload($controller->fetch(request(['operation_ids'=>[$enable['id']]])))['data'];
+$row=collect($pool['groups'])->firstWhere('domain',$g->domain);
+expect($pool['operations'][0]['status']==='completed' && $row['enabled'] && $row['state']==='healthy'
+    && !$row['reason'] && !$row['pending_operation'] && $row['backups']===[], 'admin list returns enabled healthy domain without standbys');
 echo 'node automation API: '.($checks-$baseline)." checks passed\n";

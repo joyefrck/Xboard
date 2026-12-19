@@ -210,12 +210,12 @@ class AutomationService
     {
         try { $hash = $this->configurationHash($group); }
         catch (UnsupportedProtocolException $e) {
-            $group->update(['enabled' => false, 'state' => 'config_error', 'failures' => 0, 'reason' => $e->getMessage()]);
+            $group->update(['state' => 'config_error', 'failures' => 0, 'reason' => $e->getMessage()]);
             throw $e;
         }
         if (!$group->config_hash || !hash_equals($group->config_hash, $hash)) {
-            $group->update(['enabled' => false, 'state' => 'config_error', 'reason' => '关联节点或测试身份已变化，请保存配置并重新测试']);
-            throw new AutomationException('关联节点或测试身份已变化，请重新配置');
+            $group->update(['state' => 'config_error', 'failures' => 0, 'reason' => '关联节点或检测身份已变化，等待重新验证']);
+            throw new AutomationException('关联节点或检测身份已变化，等待重新验证');
         }
         return $hash;
     }
@@ -237,12 +237,12 @@ class AutomationService
                 elseif (in_array($event->action, ['manual', 'auto'], true)) $this->switch($group, $this->probe->targets(), $event, $event->action === 'manual');
                 else throw new AutomationException('未知自动化操作');
             } catch (AutomationException $e) {
-                if ($e instanceof UnsupportedProtocolException) $group->update(['enabled' => false, 'state' => 'config_error', 'failures' => 0, 'reason' => $e->getMessage()]);
+                if ($e instanceof UnsupportedProtocolException) $group->update(['state' => 'config_error', 'failures' => 0, 'reason' => $e->getMessage()]);
                 if (!in_array($event->fresh()->status, ['prepared', 'verifying', 'dns_unknown'], true)) {
                     $event->update(['status' => 'failed', 'message' => $e->getMessage()]);
                 }
                 if (!in_array($group->fresh()->state, ['dns_conflict', 'config_error', 'dns_unknown', 'switching'], true)) {
-                    $group->update(['state' => 'config_error', 'reason' => $e->getMessage()]);
+                    $group->update(['state' => $group->enabled ? 'probe_error' : 'paused', 'reason' => $e->getMessage()]);
                 }
             }
         });
@@ -265,14 +265,14 @@ class AutomationService
         $this->probe->readiness();
         $targets = $this->probe->targets();
         if (!$this->observe($group, $group->current_ip, $targets)['ok']) throw new AutomationException('当前 VPS 基线测试失败，暂不能开启自动化');
-        $ready = false;
-        foreach ($this->candidates($group) as $backup) {
-            if ($this->checkBackup($group, $backup, $targets)['ok']) { $ready = true; break; }
+        $candidates = $this->candidates($group);
+        if ($candidates->isNotEmpty() && !$candidates->contains(fn (Backup $backup) => $this->checkBackup($group, $backup, $targets)['ok'])) {
+            throw new AutomationException('没有通过全部关联节点测试的备用 VPS');
         }
-        if (!$ready) throw new AutomationException('没有通过全部关联节点测试的备用 VPS');
         // TTL modification uses the same durable intent and read-after-write recovery.
         $event->update(['status' => 'prepared', 'record_before' => $record,
-            'from_ip' => $group->current_ip, 'to_ip' => $group->current_ip, 'result' => ['config_hash' => $hash]]);
+            'from_ip' => $group->current_ip, 'to_ip' => $group->current_ip,
+            'result' => ['config_hash' => $hash, 'without_backup' => $candidates->isEmpty()]]);
         try { $this->dns->patch($group->connection, $group->record_id, ['ttl' => 60]); }
         catch (DnsWriteRejectedException $e) { $event->update(['status' => 'failed', 'message' => $e->getMessage()]); throw $e; }
         catch (AutomationException $e) { /* Read back: failure may only be a lost response. */ }
@@ -297,6 +297,43 @@ class AutomationService
         return $result;
     }
 
+    private function healthyState(Group $group): string
+    {
+        $propagating = $group->last_switched_at &&
+            (($group->propagation_until && now()->lessThan($group->propagation_until)) || !$this->probe->dnsMatches($group->domain, $group->current_ip));
+        return $propagating ? 'propagating' : 'healthy';
+    }
+
+    // An error suspends switching, while enabled retains the administrator's intent.
+    // Older disabled rows can repair their binding, but cannot prove an intent to run.
+    private function revalidateConfiguration(Group $group): void
+    {
+        $hash = $this->configurationHash($group);
+        $this->boundRecord($group);
+        if ($group->enabled) {
+            $targets = $this->probe->targets();
+            if (!$this->observe($group, $group->current_ip, $targets)['ok']) {
+                throw new AutomationException('当前 VPS 未通过新配置验证，将自动重试');
+            }
+            if ($this->configurationHash($group) !== $hash) {
+                throw new AutomationException('验证期间配置已变化，将自动重试');
+            }
+            $this->boundRecord($group);
+        }
+
+        $state = $group->enabled ? $this->healthyState($group) : 'paused';
+        DB::transaction(function () use ($group, $hash, $state) {
+            if ($hash !== $group->config_hash) {
+                $group->backups()->whereNotIn('state', ['active', 'needs_review'])
+                    ->update(['state' => 'unchecked', 'tested_at' => null, 'tested_hash' => null, 'reason' => null]);
+                Observation::where('group_id', $group->id)
+                    ->when($group->enabled, fn ($q) => $q->where('ip', '!=', $group->current_ip))->delete();
+            }
+            $group->update(['config_hash' => $hash, 'failures' => 0, 'last_checked_at' => now(),
+                'state' => $state, 'reason' => null]);
+        });
+    }
+
     public function tick(int $groupId, int $scheduledAt): void
     {
         // Stale queued rounds do not count as consecutive live observations.
@@ -304,18 +341,20 @@ class AutomationService
         $this->locked($groupId, function (Group $group) use ($scheduledAt) {
             $pending = Event::where('group_id', $group->id)->whereIn('status', ['prepared', 'verifying', 'dns_unknown'])->oldest('id')->first();
             if ($pending) { $this->recover($group, $pending); return; }
-            if (!$group->enabled || $this->pending($group)) return;
+            if ((!$group->enabled && $group->state !== 'config_error') || $this->pending($group)) return;
             if ($group->last_checked_at && $scheduledAt <= $group->last_checked_at->timestamp + 45) return;
             try {
+                if ($group->state === 'config_error') {
+                    $this->revalidateConfiguration($group);
+                    return;
+                }
                 $this->assertConfiguration($group);
                 $this->boundRecord($group);
                 $targets = $this->probe->targets();
                 $result = $this->observe($group, $group->current_ip, $targets);
                 if ($result['ok']) {
-                    $propagating = $group->last_switched_at &&
-                        (($group->propagation_until && now()->lessThan($group->propagation_until)) || !$this->probe->dnsMatches($group->domain, $group->current_ip));
                     $group->update(['failures' => 0, 'last_checked_at' => now(),
-                        'state' => $propagating ? 'propagating' : 'healthy', 'reason' => null]);
+                        'state' => $this->healthyState($group), 'reason' => null]);
                     return;
                 }
                 // Verify the targets are still healthy after a failed proxy round.
@@ -329,11 +368,13 @@ class AutomationService
                     $this->switch($group, $targets, $event, false);
                 }
             } catch (AutomationException $e) {
-                if ($e instanceof UnsupportedProtocolException) $group->update(['enabled' => false, 'state' => 'config_error', 'failures' => 0, 'reason' => $e->getMessage()]);
+                if ($e instanceof UnsupportedProtocolException) $group->update(['state' => 'config_error', 'failures' => 0, 'reason' => $e->getMessage()]);
                 if (isset($event) && !in_array($event->fresh()->status, ['prepared', 'verifying', 'dns_unknown', 'completed', 'cancelled'], true)) {
                     $event->update(['status' => 'failed', 'message' => $e->getMessage()]);
                 }
-                if (!in_array($group->fresh()->state, ['dns_conflict', 'config_error', 'dns_unknown'], true)) {
+                if ($group->state === 'config_error') {
+                    $group->update(['reason' => $e->getMessage(), 'last_checked_at' => now()]);
+                } elseif (!in_array($group->state, ['dns_conflict', 'dns_unknown'], true)) {
                     $group->update(['state' => 'probe_error', 'reason' => $e->getMessage()]);
                 }
                 // Missing accounts/runtime/targets interrupt the failure streak.
@@ -413,7 +454,9 @@ class AutomationService
             catch (AutomationException $e) { $event->update(['status' => 'failed', 'message' => $e->getMessage()]); return; }
             if (($event->result['config_hash'] ?? '') !== $group->config_hash) throw new AutomationException('配置已变化，停止启用');
             $group->update(['enabled' => true, 'state' => 'healthy', 'failures' => 0, 'reason' => null]);
-            $event->update(['status' => 'completed', 'message' => '基线和备用验证通过，TTL 60 秒，自动化已开启']);
+            $event->update(['status' => 'completed', 'message' => ($event->result['without_backup'] ?? false)
+                ? '当前 VPS 验证通过，TTL 60 秒，自动化已开启（无备用）'
+                : '基线和备用验证通过，TTL 60 秒，自动化已开启']);
             return;
         }
         // Atomic local commit; repeat recovery must not reset cooldown or quarantine again.
@@ -438,8 +481,8 @@ class AutomationService
         }
         try { $this->assertConfiguration($group); }
         catch (AutomationException $e) {
-            $group->update(['enabled' => false, 'state' => 'config_error', 'reason' => $e->getMessage()]);
-            $event->update(['status' => 'failed', 'message' => 'DNS 已确认，但测试配置失效，请重新配置']);
+            $group->update(['state' => 'config_error', 'failures' => 0, 'reason' => $e->getMessage()]);
+            $event->update(['status' => 'failed', 'message' => 'DNS 已确认，检测配置失效，等待自动重试']);
             return;
         }
         try {

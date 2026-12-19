@@ -14,15 +14,15 @@
       secure_path: "{{ $secure_path }}",
     };
   </script>
-  <link rel="modulepreload" crossorigin href="/assets/admin/assets/vendor.js?v=admin-1370cd223680a1be63d5" />
-  <link rel="stylesheet" crossorigin href="/assets/admin/assets/index.css?v=admin-1370cd223680a1be63d5" />
-  <link rel="stylesheet" crossorigin href="/assets/admin/assets/user-blacklist.css?v=admin-1370cd223680a1be63d5" />
-  <link rel="stylesheet" crossorigin href="/assets/admin/assets/node-automation.css?v=admin-1370cd223680a1be63d5" />
-  <link rel="stylesheet" crossorigin href="/assets/admin/assets/vendor.css?v=admin-1370cd223680a1be63d5">
-  <script defer src="/assets/admin/locales/en-US.js?v=admin-1370cd223680a1be63d5"></script>
-  <script defer src="/assets/admin/locales/zh-CN.js?v=admin-1370cd223680a1be63d5"></script>
-  <script defer src="/assets/admin/locales/ko-KR.js?v=admin-1370cd223680a1be63d5"></script>
-  <script type="module" crossorigin src="/assets/admin/assets/index.js?v=admin-1370cd223680a1be63d5"></script>
+  <link rel="modulepreload" crossorigin href="/assets/admin/assets/vendor.js?v=admin-75dee94103a8cac8e912" />
+  <link rel="stylesheet" crossorigin href="/assets/admin/assets/index.css?v=admin-75dee94103a8cac8e912" />
+  <link rel="stylesheet" crossorigin href="/assets/admin/assets/user-blacklist.css?v=admin-75dee94103a8cac8e912" />
+  <link rel="stylesheet" crossorigin href="/assets/admin/assets/node-automation.css?v=admin-75dee94103a8cac8e912" />
+  <link rel="stylesheet" crossorigin href="/assets/admin/assets/vendor.css?v=admin-75dee94103a8cac8e912">
+  <script defer src="/assets/admin/locales/en-US.js?v=admin-75dee94103a8cac8e912"></script>
+  <script defer src="/assets/admin/locales/zh-CN.js?v=admin-75dee94103a8cac8e912"></script>
+  <script defer src="/assets/admin/locales/ko-KR.js?v=admin-75dee94103a8cac8e912"></script>
+  <script type="module" crossorigin src="/assets/admin/assets/index.js?v=admin-75dee94103a8cac8e912"></script>
   <style>
     .dashboard-node-primary, .dashboard-node-secondary {
       display: flex;

@@ -16,7 +16,9 @@ class NodeAutomationCheck extends Command
     {
         if (!Schema::hasTable('v2_node_automation_groups')) return self::SUCCESS;
         $pending = NodeAutomationLog::whereIn('status', ['queued', 'running', 'prepared', 'verifying', 'dns_unknown'])->pluck('group_id');
-        $ids = NodeAutomationGroup::where('enabled', true)->orWhereIn('id', $pending)->pluck('id');
+        $ids = NodeAutomationGroup::where('enabled', true)
+            ->orWhere(fn ($query) => $query->where('state', 'config_error')->whereNotNull('record_id')->whereNotNull('current_ip'))
+            ->orWhereIn('id', $pending)->pluck('id');
         foreach ($ids as $id) {
             // Limit queue growth if the worker is down; use a per-minute dedupe key.
             $minute = intdiv(time(), 60);
