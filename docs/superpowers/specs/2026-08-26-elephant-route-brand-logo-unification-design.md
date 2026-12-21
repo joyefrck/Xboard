@@ -2,11 +2,11 @@
 
 ## 目标
 
-以最新版大象网络客户端 Logo 为唯一品牌图源，统一官网、认证页面、用户中心及所有前台浏览器标签中的 Logo，消除当前新版 SVG 与旧 JPEG 混用的问题。
+以大象网络主题 Logo 为唯一品牌图源，统一官网、认证页面、用户中心及所有前台浏览器标签中的 Logo，消除当前新版 SVG 与旧 JPEG 混用的问题。
 
 ## 现状
 
-- 最新客户端 Logo 位于 `clients/elephant-route-deprecated/assets/images/logo.svg`，是本次品牌图形的权威来源。
+- 主题 Logo 位于 `theme/ElephantRoute/assets/client-logo.svg`，是本次品牌图形的权威来源。
 - 用户中心侧栏已经通过 `theme/ElephantRoute/assets/client-logo.svg` 使用该新版图形。
 - 登录、注册和找回密码页面仍由 `elephant-route-auth.js` 优先加载 `/login_logo.jpeg`、`/home_logo.jpeg` 等旧 JPEG。
 - 官网首页仍引用 `/landing/assets/elephant-route-logo.jpg`。
@@ -34,7 +34,7 @@
 
 ### 唯一图源
 
-`clients/elephant-route-deprecated/assets/images/logo.svg` 是唯一权威图源。浏览器使用的 SVG 必须与它字节一致，不从截图重绘，也不在 Logo 外增加白底、色块或装饰边框。
+`theme/ElephantRoute/assets/client-logo.svg` 是唯一权威图源。浏览器使用的 SVG 必须与它字节一致，不从截图重绘，也不在 Logo 外增加白底、色块或装饰边框。
 
 ### 前台资源
 
@@ -63,7 +63,7 @@
 
 ## 验证
 
-- 校验客户端 SVG、主题 SVG 与公开主题 SVG 内容一致。
+- 校验主题 SVG 与公开主题 SVG 内容一致。
 - 校验主题目录与公开主题目录中的 favicon 资源逐一一致。
 - 校验认证脚本不再包含旧 JPEG Logo 路径，并只引用新版主题 SVG。
 - 校验官网与应用壳包含完整 favicon 声明，官网可见 Logo、Open Graph 和 JSON-LD 均引用新版资源。
@@ -72,8 +72,8 @@
 
 ## 验收标准
 
-- 所有用户可见页面的浏览器标签均显示最新版客户端 Logo。
+- 所有用户可见页面的浏览器标签均显示统一的主题 Logo。
 - 官网、登录、注册、找回密码和用户中心不再显示旧 JPEG Logo。
-- Logo 透明背景、比例和颜色与客户端 SVG 一致。
+- Logo 透明背景、比例和颜色与主题 SVG 一致。
 - 管理后台保持不变。
 - 主题源目录与公开目录的品牌资源一致，聚焦测试通过。

@@ -2,108 +2,15 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Make `https://www.elephant111.org` the Xboard server and active-client primary domain while retaining `https://www.elephant111.com` as a compatibility alias.
+**Goal:** Make `https://www.elephant111.org` the Xboard server primary domain while retaining `https://www.elephant111.com` as a compatibility alias.
 
-**Architecture:** Update both sources of server-side canonical URLs (`APP_URL` and `v2_settings.app_url`), transform the safe-mode alias list without disturbing unrelated entries, and restart the persistent Web/Horizon processes. Update only active-client production fallback and Android direct-routing inputs; keep the dynamic-domain service and test scenario fixtures intact.
+**Architecture:** Update both sources of server-side canonical URLs (`APP_URL` and `v2_settings.app_url`), transform the safe-mode alias list without disturbing unrelated entries, and restart the persistent Web/Horizon processes. Keep the dynamic-domain service and test scenario fixtures intact.
 
-**Tech Stack:** Laravel/PHP, Docker, Redis-backed settings cache, Flutter/Dart, Kotlin, Node.js contract tests, OpenResty
+**Tech Stack:** Laravel/PHP, Docker, Redis-backed settings cache, Node.js contract tests, OpenResty
 
 ---
 
-### Task 1: Lock the active-client production-domain contract
-
-**Files:**
-- Create: `tests/client-primary-domain-contract.test.js`
-- Test: `tests/client-primary-domain-contract.test.js`
-
-- [ ] **Step 1: Write the failing contract test**
-
-```js
-const fs = require('node:fs');
-const path = require('node:path');
-const test = require('node:test');
-const assert = require('node:assert/strict');
-
-const repoRoot = path.resolve(__dirname, '..');
-
-function read(relativePath) {
-  return fs.readFileSync(path.join(repoRoot, relativePath), 'utf8');
-}
-
-test('active client production entrypoints use elephant111.org', () => {
-  const constants = read('clients/elephant-route-deprecated/lib/utils/constants.dart');
-  const buildScript = read('clients/elephant-route-deprecated/build_prod.sh');
-  const androidService = read(
-    'clients/elephant-route-deprecated/android/app/src/main/kotlin/com/elephantroute/SingboxVpnService.kt',
-  );
-
-  assert.match(constants, /https:\/\/www\.elephant111\.org/);
-  assert.doesNotMatch(constants, /https:\/\/www\.elephant111\.com/);
-  assert.match(buildScript, /PROD_URL="https:\/\/www\.elephant111\.org\/"/);
-  assert.doesNotMatch(buildScript, /https:\/\/www\.elephant111\.com/);
-  assert.equal((androidService.match(/www\.elephant111\.org/g) || []).length, 2);
-  assert.doesNotMatch(androidService, /www\.elephant111\.com/);
-});
-```
-
-- [ ] **Step 2: Run the test and confirm the old domain fails the contract**
-
-Run:
-
-```bash
-node --test tests/client-primary-domain-contract.test.js
-```
-
-Expected: FAIL because the three production paths still contain `www.elephant111.com`.
-
-### Task 2: Switch the active-client production fallback
-
-**Files:**
-- Modify: `clients/elephant-route-deprecated/lib/utils/constants.dart`
-- Modify: `clients/elephant-route-deprecated/build_prod.sh`
-- Modify: `clients/elephant-route-deprecated/android/app/src/main/kotlin/com/elephantroute/SingboxVpnService.kt`
-- Test: `tests/client-primary-domain-contract.test.js`
-
-- [ ] **Step 1: Replace only production-source occurrences**
-
-Change all three default returns in `ApiConstants.baseUrl` to
-`https://www.elephant111.org`, set `PROD_URL` to
-`https://www.elephant111.org/`, and change both Android DNS/route domain entries
-to `www.elephant111.org`.
-
-- [ ] **Step 2: Run the focused contract tests**
-
-Run:
-
-```bash
-node --test tests/client-primary-domain-contract.test.js tests/subscribe-url-generation.test.js
-```
-
-Expected: 2 tests pass.
-
-- [ ] **Step 3: Run active-client static and unit checks**
-
-Run:
-
-```bash
-cd clients/elephant-route-deprecated
-flutter analyze
-flutter test --no-pub test/core/api/domain_resolver_test.dart test/providers/vpn_provider_test.dart
-```
-
-Expected: analyze exits 0 and the selected Flutter tests pass. Existing dynamic-domain fixtures may still contain `.com` because they exercise selection and failover behavior.
-
-- [ ] **Step 4: Commit the client change**
-
-```bash
-git add tests/client-primary-domain-contract.test.js \
-  clients/elephant-route-deprecated/lib/utils/constants.dart \
-  clients/elephant-route-deprecated/build_prod.sh \
-  clients/elephant-route-deprecated/android/app/src/main/kotlin/com/elephantroute/SingboxVpnService.kt
-git commit -m "chore: switch client primary domain"
-```
-
-### Task 3: Back up and switch the production server
+### Task 1: Back up and switch the production server
 
 **Files:**
 - Modify on host: `/opt/1panel/apps/openresty/openresty/www/sites/xboard/index/.env`
@@ -205,7 +112,7 @@ docker exec index-web-1 php artisan optimize:clear
 docker restart index-web-1 index-horizon-1
 ```
 
-### Task 4: Verify production and repository state
+### Task 2: Verify production and repository state
 
 **Files:**
 - Verify: production host, public HTTPS endpoints, local repository
@@ -249,10 +156,10 @@ https://dx.elphantroute.com/ -> not 403
 Run:
 
 ```bash
-node --test tests/client-primary-domain-contract.test.js tests/subscribe-url-generation.test.js
+node --test tests/subscribe-url-generation.test.js
 git diff --check
 git status --short --branch
 ```
 
-Expected: tests pass, no whitespace errors, and only the committed plan/client
+Expected: tests pass, no whitespace errors, and only the committed plan
 changes remain ahead of `origin/master`.

@@ -22,12 +22,12 @@ function assertPng(relativePath, width, height) {
   assert.equal(buffer[25], 6, `${relativePath} must preserve RGBA transparency`);
 }
 
-test('ElephantRoute browser assets derive from the latest client logo and stay mirrored', () => {
-  const clientLogo = readBuffer('clients/elephant-route-deprecated/assets/images/logo.svg');
-  assert.deepEqual(readBuffer('theme/ElephantRoute/assets/client-logo.svg'), clientLogo);
-  assert.deepEqual(readBuffer('public/theme/ElephantRoute/assets/client-logo.svg'), clientLogo);
-  assert.deepEqual(readBuffer('theme/ElephantRoute/assets/favicon.svg'), clientLogo);
-  assert.deepEqual(readBuffer('public/theme/ElephantRoute/assets/favicon.svg'), clientLogo);
+test('ElephantRoute browser assets match the theme logo and stay mirrored', () => {
+  const themeLogo = readBuffer('theme/ElephantRoute/assets/client-logo.svg');
+  assert.match(themeLogo.toString('utf8'), /<svg\b[^>]*>[\s\S]*<path\b/);
+  assert.deepEqual(readBuffer('public/theme/ElephantRoute/assets/client-logo.svg'), themeLogo);
+  assert.deepEqual(readBuffer('theme/ElephantRoute/assets/favicon.svg'), themeLogo);
+  assert.deepEqual(readBuffer('public/theme/ElephantRoute/assets/favicon.svg'), themeLogo);
 
   for (const name of [
     'favicon-32x32.png',

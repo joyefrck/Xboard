@@ -13,6 +13,12 @@
 
 Xboard is a modern panel system built on Laravel 11, focusing on providing a clean and efficient user experience.
 
+## Client applications
+
+[ElephantNetwork](https://github.com/joyefrck/ElephantNetwork) maintains the client source and builds. Xboard provides subscription, download and update APIs. The standalone distribution backend lives in `app-distribution/`.
+
+The retired ElephantRoute client is archived under the Git tag `elephant-route-legacy-1.6.9-archive`.
+
 ## ✨ Features
 
 - 🚀 Built with Laravel 12 + Octane for significant performance gains

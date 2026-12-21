@@ -485,15 +485,13 @@ test('Dashboard 2.0 keeps routine typography at 14px and emphasizes metric value
   assert.match(styles, /\.er-v2-button,[\s\S]*\.er-v2-sidebar-link,[\s\S]*font-size: var\(--er-v2-font-body\)/);
 });
 
-test('Dashboard brand uses the transparent client source logo and mirrors it for production', () => {
-  const sourceLogo = readRepoFile('clients/elephant-route-deprecated/assets/images/logo.svg');
+test('Dashboard brand uses the transparent theme logo and mirrors it for production', () => {
   const themeLogo = readRepoFile('theme/ElephantRoute/assets/client-logo.svg');
   const publicLogo = readRepoFile('public/theme/ElephantRoute/assets/client-logo.svg');
   const themeView = readRepoFile('theme/ElephantRoute/dashboard.blade.php');
   const brandStyles = readRepoFile('theme/ElephantRoute/assets/elephant-route-dashboard.css');
 
-  assert.equal(themeLogo, sourceLogo);
-  assert.equal(publicLogo, sourceLogo);
+  assert.equal(publicLogo, themeLogo);
   assert.match(themeView, /logo\.src = '\/theme\/ElephantRoute\/assets\/client-logo\.svg'/);
   assert.match(themeView, /elephant-route-dashboard\.css\?v=\{\{\$version\}\}-er20261110importClients1/);
   assert.match(brandStyles, /\.er-sidebar-brand-logo \{[\s\S]*background: transparent !important/);

@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Replace every user-facing ElephantRoute logo and browser tab icon with assets derived from the latest client SVG.
+**Goal:** Replace every user-facing ElephantRoute logo and browser tab icon with assets derived from the theme SVG.
 
-**Architecture:** Keep `clients/elephant-route-deprecated/assets/images/logo.svg` as the sole brand source. Mirror browser-served assets into both ElephantRoute theme trees, reference them from the shared `/app` Blade shell and public landing page, and enforce the source, mirroring, markup, and file-format contracts with one focused Node test.
+**Architecture:** Keep `theme/ElephantRoute/assets/client-logo.svg` as the sole brand source. Mirror browser-served assets into both ElephantRoute theme trees, reference them from the shared `/app` Blade shell and public landing page, and enforce the source, mirroring, markup, and file-format contracts with one focused Node test.
 
 **Tech Stack:** SVG, PNG, ICO, Laravel Blade, static HTML, vanilla JavaScript, Node.js `node:test`, `rsvg-convert`, `sips`, Chrome runtime verification.
 
@@ -20,9 +20,8 @@
 Create a `node:test` suite that reads repository files as buffers and asserts:
 
 ```js
-const clientLogo = readBuffer('clients/elephant-route-deprecated/assets/images/logo.svg');
-assert.deepEqual(readBuffer('theme/ElephantRoute/assets/client-logo.svg'), clientLogo);
-assert.deepEqual(readBuffer('public/theme/ElephantRoute/assets/client-logo.svg'), clientLogo);
+const themeLogo = readBuffer('theme/ElephantRoute/assets/client-logo.svg');
+assert.deepEqual(readBuffer('public/theme/ElephantRoute/assets/client-logo.svg'), themeLogo);
 
 for (const name of ['favicon.svg', 'favicon-32x32.png', 'favicon-16x16.png', 'apple-touch-icon.png', 'favicon.ico']) {
   assert.deepEqual(
@@ -34,7 +33,7 @@ for (const name of ['favicon.svg', 'favicon-32x32.png', 'favicon-16x16.png', 'ap
 
 - [ ] **Step 2: Add format and dimension assertions**
 
-Parse PNG headers and assert the generated assets are exactly `32x32`, `16x16`, and `180x180`. Assert every PNG uses RGBA color type `6`, `favicon.ico` begins with the ICO header `00 00 01 00`, and `favicon.svg` is byte-identical to the client SVG.
+Parse PNG headers and assert the generated assets are exactly `32x32`, `16x16`, and `180x180`. Assert every PNG uses RGBA color type `6`, `favicon.ico` begins with the ICO header `00 00 01 00`, and `favicon.svg` is byte-identical to the theme SVG.
 
 - [ ] **Step 3: Add page-reference assertions**
 
@@ -63,10 +62,10 @@ Expected: FAIL because the favicon assets and new references do not exist yet.
 
 - [ ] **Step 1: Copy the canonical SVG**
 
-Copy the client SVG to the theme favicon path, then mirror it to the public theme:
+Copy the theme SVG to the theme favicon path, then mirror it to the public theme:
 
 ```bash
-cp clients/elephant-route-deprecated/assets/images/logo.svg theme/ElephantRoute/assets/favicon.svg
+cp theme/ElephantRoute/assets/client-logo.svg theme/ElephantRoute/assets/favicon.svg
 cp theme/ElephantRoute/assets/favicon.svg public/theme/ElephantRoute/assets/favicon.svg
 ```
 
@@ -75,9 +74,9 @@ cp theme/ElephantRoute/assets/favicon.svg public/theme/ElephantRoute/assets/favi
 Use the SVG renderer without a background color:
 
 ```bash
-rsvg-convert -w 32 -h 32 -o theme/ElephantRoute/assets/favicon-32x32.png clients/elephant-route-deprecated/assets/images/logo.svg
-rsvg-convert -w 16 -h 16 -o theme/ElephantRoute/assets/favicon-16x16.png clients/elephant-route-deprecated/assets/images/logo.svg
-rsvg-convert -w 180 -h 180 -o theme/ElephantRoute/assets/apple-touch-icon.png clients/elephant-route-deprecated/assets/images/logo.svg
+rsvg-convert -w 32 -h 32 -o theme/ElephantRoute/assets/favicon-32x32.png theme/ElephantRoute/assets/client-logo.svg
+rsvg-convert -w 16 -h 16 -o theme/ElephantRoute/assets/favicon-16x16.png theme/ElephantRoute/assets/client-logo.svg
+rsvg-convert -w 180 -h 180 -o theme/ElephantRoute/assets/apple-touch-icon.png theme/ElephantRoute/assets/client-logo.svg
 sips -s format ico theme/ElephantRoute/assets/favicon-32x32.png --out theme/ElephantRoute/assets/favicon.ico
 ```
 
@@ -160,11 +159,11 @@ Expected: all tests pass and JavaScript syntax validation exits `0`.
 
 - [ ] **Step 2: Verify mirror and repository integrity**
 
-Run `cmp -s` for the Blade file, authentication script, client SVG, and each favicon asset across the theme/public-theme pair. Run `git diff --check` and verify only the approved frontend assets, focused test, ignore rules, and plan are changed.
+Run `cmp -s` for the Blade file, authentication script, theme SVG, and each favicon asset across the theme/public-theme pair. Run `git diff --check` and verify only the approved frontend assets, focused test, ignore rules, and plan are changed.
 
 - [ ] **Step 3: Verify real browser rendering**
 
-Start or reuse the local Xboard runtime. Force-reload `/`, `/app#/login`, `/app#/register`, `/app#/forgetpassword`, and `/app#/dashboard`. For each route, verify the active favicon URL points to the new theme asset; verify the homepage and authentication brand images resolve to the client SVG; check desktop and mobile layouts for clipping or overflow; and confirm no new console errors.
+Start or reuse the local Xboard runtime. Force-reload `/`, `/app#/login`, `/app#/register`, `/app#/forgetpassword`, and `/app#/dashboard`. For each route, verify the active favicon URL points to the new theme asset; verify the homepage and authentication brand images resolve to the theme SVG; check desktop and mobile layouts for clipping or overflow; and confirm no new console errors.
 
 - [ ] **Step 4: Commit the verified implementation**
 
