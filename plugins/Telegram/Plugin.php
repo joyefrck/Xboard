@@ -6,11 +6,13 @@ use App\Models\Order;
 use App\Models\Ticket;
 use App\Models\TicketMessage;
 use App\Models\User;
+use App\Models\UserTrafficPackage;
 use App\Services\Plugin\AbstractPlugin;
 use App\Services\Plugin\HookManager;
 use App\Services\TelegramService;
 use App\Services\Telegram\TicketTelegramNotifier;
 use App\Services\TicketService;
+use App\Services\TrafficPackageService;
 use App\Utils\Helper;
 use Illuminate\Support\Facades\Log;
 
@@ -381,9 +383,23 @@ class Plugin extends AbstractPlugin
       return;
     }
 
-    $transferUsed = $user->u + $user->d;
-    $transferTotal = $user->transfer_enable;
-    $transferRemaining = $transferTotal - $transferUsed;
+    $hasPlan = app(TrafficPackageService::class)->hasActivePlan($user);
+    $planTotal = $hasPlan ? (int) $user->transfer_enable : 0;
+    $planUsed = $hasPlan ? (int) $user->u + (int) $user->d : 0;
+
+    // Match the admin user list: depleted packages count toward totals, never remaining quota.
+    $packages = UserTrafficPackage::where('user_id', $user->id)
+      ->selectRaw('SUM(total_bytes) AS package_total')
+      ->selectRaw('SUM(total_bytes - remaining_bytes) AS package_used')
+      ->selectRaw(
+        'SUM(CASE WHEN status = ? AND remaining_bytes > 0 THEN remaining_bytes ELSE 0 END) AS package_remaining',
+        [UserTrafficPackage::STATUS_ACTIVE]
+      )
+      ->first();
+
+    $transferUsed = $planUsed + (int) $packages->package_used;
+    $transferTotal = $planTotal + (int) $packages->package_total;
+    $transferRemaining = max(0, $planTotal - $planUsed) + (int) $packages->package_remaining;
     $usagePercentage = $transferTotal > 0 ? ($transferUsed / $transferTotal) * 100 : 0;
 
     $text = sprintf(
