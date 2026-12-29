@@ -1,6 +1,9 @@
 name: Dependency audit
 # Separate from the release gate so a newly published advisory never blocks an urgent hotfix.
 on:
+  push:
+    branches: [master, new-dev]
+    paths: ['composer.json', 'composer.lock', 'package.json', 'package-lock.json', '.github/workflows/dependency-audit.yml']
   schedule:
     - cron: '0 2 * * 1'
   pull_request:
@@ -17,4 +20,5 @@ jobs:
       - name: Audit locked PHP dependencies
         run: composer audit --locked --abandoned=report
       - name: Audit locked JavaScript dependencies
+        if: ${{ !cancelled() }}
         run: npm audit --audit-level=high

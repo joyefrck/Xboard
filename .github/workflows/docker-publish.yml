@@ -31,6 +31,21 @@ jobs:
       - name: Verify admin asset versions
         run: php scripts/version-admin-assets.php --check
 
+      # Validate the signer before any image tags are published. The digest is
+      # from the release's cosign_checksums.txt for the Linux x64 runner.
+      - name: Install cosign
+        env:
+          COSIGN_VERSION: v3.1.7
+          COSIGN_SHA256: 51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe
+        run: |
+          set -euo pipefail
+          curl -fsSL --connect-timeout 15 --max-time 180 --retry 4 --retry-all-errors \
+            "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-amd64" \
+            -o "$RUNNER_TEMP/cosign"
+          printf '%s  %s\n' "$COSIGN_SHA256" "$RUNNER_TEMP/cosign" | sha256sum --check -
+          chmod +x "$RUNNER_TEMP/cosign"
+          "$RUNNER_TEMP/cosign" version
+
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
         with:
@@ -108,12 +123,16 @@ jobs:
           allow: |
             network.host
 
-      - name: Install cosign
-        uses: sigstore/cosign-installer@v3.4.0
-        with:
-          cosign-release: 'v2.2.2'
-
-      - name: Sign image
-        if: steps.build-and-push.outputs.digest != ''
+      # All tags point at the same multi-platform manifest.
+      - name: Sign and verify image
+        env:
+          DIGEST: ${{ steps.build-and-push.outputs.digest }}
         run: |
-          echo "${{ steps.meta.outputs.tags }}" | xargs -I {} cosign sign --yes "{}@${{ steps.build-and-push.outputs.digest }}"
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          image="${REGISTRY}/${IMAGE_NAME,,}@${DIGEST}"
+          "$RUNNER_TEMP/cosign" sign --yes "$image"
+          "$RUNNER_TEMP/cosign" verify \
+            --certificate-identity "https://github.com/$GITHUB_WORKFLOW_REF" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$image"
