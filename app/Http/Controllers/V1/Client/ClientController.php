@@ -53,7 +53,19 @@ class ClientController extends Controller
 
     public function doSubscribe(Request $request, $user, $servers = null)
     {
+        // Keep the protocol's display counters separate from the authenticated account.
+        $user = clone $user;
         $trafficSummary = app(UserService::class)->getTrafficSummary($user);
+        if (($trafficSummary['traffic_package_remaining'] ?? 0) > 0) {
+            $planUsed = $trafficSummary['plan_transfer_enable'] - $trafficSummary['plan_remaining_traffic'];
+            $packageUsed = max(0, $trafficSummary['traffic_package_total'] - $trafficSummary['traffic_package_remaining']);
+
+            // Packages store only a balance. Include their usage in download, preserving active plan upload.
+            $user['u'] = min((int) $user['u'], $planUsed);
+            $user['d'] = $planUsed - $user['u'] + $packageUsed;
+            $trafficSummary['effective_transfer_enable'] = $trafficSummary['effective_remaining_traffic'] + $planUsed + $packageUsed;
+        }
+
         foreach ($trafficSummary as $key => $value) {
             $user[$key] = $value;
         }
