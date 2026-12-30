@@ -4,6 +4,7 @@ namespace App\Http\Controllers\V1\Client;
 
 use App\Http\Controllers\Controller;
 use App\Models\Server;
+use App\Protocols\ClashMeta;
 use App\Protocols\General;
 use App\Services\Plugin\HookManager;
 use App\Services\ServerService;
@@ -82,7 +83,9 @@ class ClientController extends Controller
         $requestedTypes = $this->parseRequestedTypes($request->input('types'));
         $filterKeywords = $this->parseFilterKeywords($request->input('filter'));
 
-        $protocolClassName = app('protocols.manager')->matchProtocolClassName($clientInfo['flag'])
+        $routerProtocol = $this->routerDownloadProtocol($request);
+        $protocolClassName = $routerProtocol
+            ?? app('protocols.manager')->matchProtocolClassName($clientInfo['flag'])
             ?? General::class;
 
         $serversFiltered = $this->filterServers(
@@ -101,6 +104,7 @@ class ClientController extends Controller
             'clientName' => $clientInfo['name'] ?? null,
             'clientVersion' => $clientInfo['version'] ?? null,
             'clientPlatform' => $clientInfo['platform'] ?? null,
+            'allowRouterFallback' => $routerProtocol !== null,
         ]);
 
         $diagnostics = $protocolInstance->subscriptionDiagnostics();
@@ -179,6 +183,30 @@ class ClientController extends Controller
             // Keep the server if its type is allowed AND (no filter keywords OR at least one keyword matched)
             return true;
         })->values()->all();
+    }
+
+    /**
+     * Some OpenWrt downloaders send curl's UA or a fixed preset unrelated to
+     * their core. Only match plain subscription downloads, never a format flag.
+     */
+    private function routerDownloadProtocol(Request $request): ?string
+    {
+        if (!$request->isMethod('GET') || $request->input() !== []
+            || $request->header('Accept') !== '*/*'
+            || !in_array(strtolower($request->header('Accept-Encoding', '')), ['', 'identity'], true)) {
+            return null;
+        }
+
+        $ua = strtolower($request->userAgent() ?? '');
+        return match (true) {
+            // PassWall with an unset user_agent and PassWall 2's v2rayN preset.
+            preg_match('~^curl/\d+\.\d+\.\d+$~D', $ua) === 1,
+            $ua === 'v2rayn/9.99' => General::class,
+            // OpenClash presets are download labels, not Mihomo versions.
+            $ua === 'clash-verge/v2.4.5', $ua === 'clash.meta/1.19.20',
+            preg_match('~^openclash(?:/v?\d+\.\d+\.\d+(?:-\d+)?)?$~D', $ua) === 1 => ClashMeta::class,
+            default => null,
+        };
     }
 
     private function getClientInfo(Request $request): array

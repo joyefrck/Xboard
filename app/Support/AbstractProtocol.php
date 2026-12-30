@@ -61,9 +61,16 @@ abstract class AbstractProtocol
      * @param array $servers 服务器信息
      * @param string|null $clientName 客户端名称
      * @param string|null $clientVersion 客户端版本
+     * @param bool $allowRouterFallback 仅在软路由订阅无兼容节点时尝试标准 TCP REALITY
      */
-    public function __construct($user, $servers, $clientName = null, $clientVersion = null, ?string $clientPlatform = null)
-    {
+    public function __construct(
+        $user,
+        $servers,
+        $clientName = null,
+        $clientVersion = null,
+        ?string $clientPlatform = null,
+        bool $allowRouterFallback = false
+    ) {
         $this->user = $user;
         $this->servers = $servers;
         $this->clientName = $clientName ?? '';
@@ -76,16 +83,28 @@ abstract class AbstractProtocol
         $this->versionRejections = count($this->servers) - count($versionCompatible);
         $this->servers = HookManager::filter('protocol.servers.filtered', $versionCompatible);
         $renderer = (new \ReflectionClass($this))->getShortName();
-        $this->servers = array_values(array_filter($this->servers, function ($server) use ($renderer) {
-            if (($server['type'] ?? '') !== 'vless' || VlessConfigService::supportsClient($server['protocol_settings'] ?? [], $renderer, $this->clientName, $this->clientVersion, $this->clientPlatform)) {
+        $routerFallback = [];
+        $this->servers = array_values(array_filter($this->servers, function ($server) use ($renderer, $allowRouterFallback, &$routerFallback) {
+            $settings = $server['protocol_settings'] ?? [];
+            if (($server['type'] ?? '') !== 'vless' || VlessConfigService::supportsClient($settings, $renderer, $this->clientName, $this->clientVersion, $this->clientPlatform)) {
                 return true;
             }
             $this->vlessFeatureRejections++;
-            if (VlessConfigService::needsHybridReality($server['protocol_settings'] ?? [])) {
+            if (VlessConfigService::needsHybridReality($settings)) {
                 $this->hybridRealityRejections++;
+                if ($allowRouterFallback && VlessConfigService::isStandardTcpReality($settings)) {
+                    $routerFallback[] = $server;
+                }
             }
             return false;
         }));
+        // Only recover feature rejections. Preserve successful subscriptions
+        // and never undo filtering by plugins, protocol or client version.
+        if (!$this->servers && $routerFallback) {
+            $this->servers = $routerFallback;
+            $this->vlessFeatureRejections -= count($this->servers);
+            $this->hybridRealityRejections -= count($this->servers);
+        }
         foreach ($this->servers as &$server) {
             if (($server['type'] ?? '') === 'vless') $server['protocol_settings'] = VlessConfigService::clientSettings($server['protocol_settings'] ?? []);
         }

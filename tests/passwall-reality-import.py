@@ -6,6 +6,7 @@ This exercises processData, not UCI persistence, core selection/version or netwo
 """
 import base64
 import hashlib
+from itertools import product
 import json
 from pathlib import Path
 import subprocess
@@ -55,7 +56,8 @@ def run(lua, sources):
         start = text.index('local function processData(')
         end = text.index('\nlocal function curl(', start)
         importer = text[start:end]
-        for host in ['fixture.test', '2001:db8::1']:
+        preset = 'curl/8.12.1' if name == 'passwall' else 'v2rayN/9.99'
+        for host, ua in product(['fixture.test', '2001:db8::1'], [name, preset]):
             node = {
                 'name': '东京 # & 03', 'type': 'vless', 'host': host, 'port': 3001,
                 'password': '11111111-1111-4111-8111-111111111111',
@@ -67,7 +69,9 @@ def run(lua, sources):
                     },
                 },
             }
-            request = {'ua': name, 'nodes': [node]}
+            request = {'ua': ua, 'nodes': [node]}
+            if name == 'passwall2':
+                request['headers'] = {'HTTP_ACCEPT_ENCODING': 'identity'}
             response = subprocess.run(
                 ['php', 'tests/passwall-reality-subscription.php', '--render'],
                 input=json.dumps(request), text=True, capture_output=True, check=True, cwd=ROOT,
@@ -94,7 +98,7 @@ def run(lua, sources):
                 path.write_text(script)
                 subprocess.run([lua, str(path)], check=True, timeout=10)
             checks += len(expected)
-        print(f'{name}: official processData imports domain + IPv6 REALITY/Vision URIs; SHA256={digest}')
+        print(f'{name}: native and {preset} imports passed for domain + IPv6 REALITY/Vision URIs; SHA256={digest}')
     print(f'Official Lua import: {checks} field checks passed')
 
 

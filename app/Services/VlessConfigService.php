@@ -46,16 +46,23 @@ class VlessConfigService
         return $settings;
     }
 
+    public static function isStandardTcpReality(array $settings): bool
+    {
+        return (int) ($settings['tls'] ?? 0) === 2
+            && !self::isEnhanced($settings)
+            && ($settings['network'] ?? 'tcp') === 'tcp'
+            && data_get($settings, 'network_settings.header.type', 'none') === 'none';
+    }
+
     public static function supportsClient(array $settings, string $renderer, ?string $name, ?string $version, ?string $platform = null): bool
     {
         if (!self::isEnhanced($settings) && !self::needsHybridReality($settings)) return true;
         // Passwall's UA identifies the subscription importer, not its selected
         // core. Restore standard TCP REALITY imports (including versionless
         // UAs); a recent Xray core is still required for the hybrid handshake.
-        if (!self::isEnhanced($settings) && $renderer === 'General'
+        if ($renderer === 'General'
             && in_array(strtolower($name ?? ''), ['passwall', 'passwall2'], true)
-            && ($settings['network'] ?? 'tcp') === 'tcp'
-            && data_get($settings, 'network_settings.header.type', 'none') === 'none') {
+            && self::isStandardTcpReality($settings)) {
             return true;
         }
         if (!$version) return false;
