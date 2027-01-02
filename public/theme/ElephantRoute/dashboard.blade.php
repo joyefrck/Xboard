@@ -10,7 +10,7 @@
   <link rel="icon" type="image/png" sizes="16x16" href="/theme/{{$theme}}/assets/favicon-16x16.png?v={{$version}}-er20260826brandLogo1">
   <link rel="icon" href="/theme/{{$theme}}/assets/favicon.ico?v={{$version}}-er20260826brandLogo1" sizes="any">
   <link rel="apple-touch-icon" sizes="180x180" href="/theme/{{$theme}}/assets/apple-touch-icon.png?v={{$version}}-er20260826brandLogo1">
-  <link rel="stylesheet" href="/theme/{{$theme}}/assets/elephant-route-auth.css?v={{$version}}-er20261106auth1">
+  <link rel="stylesheet" href="/theme/{{$theme}}/assets/elephant-route-auth.css?v={{$version}}-er20270102loginScroll1">
   <link rel="stylesheet" href="/theme/{{$theme}}/assets/elephant-route-dashboard.css?v={{$version}}-er20261110importClients1">
   <link rel="stylesheet" href="/theme/{{$theme}}/assets/elephant-route-dashboard-v2.css?v={{$version}}-er20261106notice1">
   <link rel="stylesheet" href="/theme/{{$theme}}/assets/elephant-route-pages-v2.css?v={{$version}}-er20261114usdtGuide1">

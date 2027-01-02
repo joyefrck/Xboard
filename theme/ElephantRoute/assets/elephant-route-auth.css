@@ -431,6 +431,15 @@ body.er-auth-page button[type="submit"] {
 }
 
 @media (max-width: 920px) {
+  /* The app shell locks scrolling, but the stacked login form can exceed the viewport. */
+  html.er-auth-active:has(> body.er-auth-login) {
+    overflow-y: auto;
+  }
+
+  body.er-auth-login {
+    height: auto;
+  }
+
   body.er-auth-page {
     background-size: 40px 40px, 40px 40px, auto, auto, auto;
   }
